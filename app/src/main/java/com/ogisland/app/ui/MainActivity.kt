@@ -195,7 +195,7 @@ class MainActivity : Activity() {
             setOnApplyWindowInsetsListener { view, insets ->
                 val top = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.statusBars()).top else insets.systemWindowInsetTop
                 val bottom = if (Build.VERSION.SDK_INT >= 30) insets.getInsets(WindowInsets.Type.navigationBars()).bottom else insets.systemWindowInsetBottom
-                val islandOverlayVisible = IslandOverlayService.isRunning || IslandRuntime.isEnabled(this)
+                val islandOverlayVisible = IslandOverlayService.isRunning || IslandRuntime.isEnabled(this@MainActivity)
                 val contentTopGap = if (islandOverlayVisible) dp(56) else dp(8)
                 view.setPadding(dp(18), top + contentTopGap, dp(18), bottom + dp(18))
                 insets
