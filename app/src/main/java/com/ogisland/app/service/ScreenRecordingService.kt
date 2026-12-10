@@ -1,5 +1,6 @@
 package com.ogisland.app.service
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -261,9 +262,9 @@ class ScreenRecordingService : Service() {
             isStarting = false
             return START_NOT_STICKY
         }
-        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, RESULT_CANCELED) ?: RESULT_CANCELED
+        val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         val resultData = intent?.readIntentExtra(EXTRA_RESULT_DATA)
-        if (resultCode != RESULT_OK || resultData == null) {
+        if (resultCode != Activity.RESULT_OK || resultData == null) {
             isStarting = false
             stopSelf(startId)
             return START_NOT_STICKY

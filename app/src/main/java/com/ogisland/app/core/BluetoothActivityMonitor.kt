@@ -79,7 +79,9 @@ class BluetoothActivityMonitor(context: Context) {
             }
             val name = runCatching { device.name }.getOrNull()?.takeIf(String::isNotBlank) ?: "Connected device"
             val battery = if (Build.VERSION.SDK_INT >= 33) {
-                runCatching { device.batteryLevel }.getOrNull()?.takeIf { it in 0..100 }
+                runCatching {
+                    device.javaClass.getMethod("getBatteryLevel").invoke(device) as? Int
+                }.getOrNull()?.takeIf { it in 0..100 }
             } else null
             val detail = battery?.let { "Connected · $it% battery" } ?: "Connected"
             ActivityCoordinator.update(
