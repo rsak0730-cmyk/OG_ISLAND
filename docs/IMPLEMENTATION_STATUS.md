@@ -37,6 +37,6 @@ OG Island is a native Android debug implementation, not a signed release or a cl
 
 ## Build and verification
 
-The `Android APK` GitHub Actions workflow runs `:app:testDebugUnitTest` and `:app:assembleDebug`, then uploads `OG-Island-debug-APK`. The latest run link and result are recorded in the top-level README after the code is pushed. Unit tests cover catalogs/defaults and grouped-notification presentation; they do not verify Android runtime behavior.
+The `Android APK` GitHub Actions workflow passed `:app:testDebugUnitTest` and `:app:assembleDebug` for commit `b7a2cdae8f8d1aafea3cfc99ef0cc4094487a6f6` in [run 48560991408](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48560991408). It uploaded `OG-Island-debug-APK` (1,012,727 bytes; 14-day retention). Unit tests cover catalogs/defaults and grouped-notification presentation; they do not verify Android runtime behavior.
 
 `python3 tools/verify_project.py` is a structural XML/project check only. It does not compile Kotlin, run lint, or verify device behavior. See the [manual test plan](MANUAL_TEST_PLAN.md) for device scenarios and the [privacy document](PRIVACY_AND_PERMISSIONS.md) for local data handling.
