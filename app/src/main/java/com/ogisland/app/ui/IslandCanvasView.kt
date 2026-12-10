@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.media.session.PlaybackState
@@ -30,9 +31,12 @@ import com.ogisland.app.core.ActivityCoordinator
 import com.ogisland.app.core.BorderStyle
 import com.ogisland.app.core.DragShareManager
 import com.ogisland.app.core.ExpansionStyle
+import com.ogisland.app.core.GestureBehavior
+import com.ogisland.app.core.GlassFinish
 import com.ogisland.app.core.IslandConfig
 import com.ogisland.app.core.IslandSettings
 import com.ogisland.app.model.ActivityKind
+import com.ogisland.app.model.ActivityPresentation
 import com.ogisland.app.model.IslandActivity
 import com.ogisland.app.model.PixelStyle
 import kotlin.math.abs
@@ -49,6 +53,7 @@ class IslandCanvasView @JvmOverloads constructor(
         val bounds: RectF,
         val action: ActivityActionDispatcher.Action,
         val label: String? = null,
+        val remoteInputActionIndex: Int? = null,
     )
 
     private var density = resources.displayMetrics.density
@@ -151,10 +156,11 @@ class IslandCanvasView @JvmOverloads constructor(
     fun setActivities(items: List<IslandActivity>) {
         val oldId = mainItem()?.id
         activities = items
-        if (selectedActivityId != null && items.none { it.id == selectedActivityId }) selectedActivityId = null
-        val selectedIndex = items.indexOfFirst { it.id == selectedActivityId }
-        val urgentIndex = items.indexOfFirst { it.kind == ActivityKind.CALL || it.kind == ActivityKind.ALERT || it.kind == ActivityKind.NAVIGATION }
-        if (urgentIndex >= 0 && (selectedIndex < 0 || urgentIndex < selectedIndex)) selectedActivityId = items[urgentIndex].id
+        val displayed = displayActivities()
+        if (selectedActivityId != null && displayed.none { it.id == selectedActivityId }) selectedActivityId = null
+        val selectedIndex = displayed.indexOfFirst { it.id == selectedActivityId }
+        val urgentIndex = displayed.indexOfFirst { it.kind == ActivityKind.CALL || it.kind == ActivityKind.ALERT || it.kind == ActivityKind.NAVIGATION }
+        if (urgentIndex >= 0 && (selectedIndex < 0 || urgentIndex < selectedIndex)) selectedActivityId = displayed[urgentIndex].id
         val newId = mainItem()?.id
         if (oldId != newId) {
             lastPixelStyle = activities.firstOrNull { it.id == oldId }?.kind?.pixelStyle
@@ -285,22 +291,126 @@ class IslandCanvasView @JvmOverloads constructor(
 
     private fun drawGlass(canvas: Canvas, rect: RectF, radius: Float, activity: IslandActivity?) {
         val theme = config.theme
-        val color = when {
-            activity != null -> blend(config.primaryColor, activity.kind.accent, 0.12f)
-            else -> theme.surface
-        }
+        val activityColor = activity?.let { blend(config.primaryColor, it.kind.accent, 0.12f) }
+        val base = activityColor ?: theme.surface
         val alpha = (config.transparency * 255f).toInt().coerceIn(90, 255)
-        val topColor = withAlpha(blend(color, Color.WHITE, 0.055f), alpha)
-        val bottomColor = withAlpha(blend(color, Color.BLACK, 0.30f), alpha)
-        paint.shader = LinearGradient(rect.left, rect.top, rect.right, rect.bottom, topColor, bottomColor, Shader.TileMode.CLAMP)
+        val dark = if (config.glassFinish == GlassFinish.SMOKED) blend(base, Color.BLACK, 0.42f) else base
+        val topColor = withAlpha(blend(dark, Color.WHITE, if (config.glassFinish == GlassFinish.SMOKED) 0.025f else 0.07f), alpha)
+        val bottomColor = withAlpha(blend(dark, Color.BLACK, if (config.glassFinish == GlassFinish.SMOKED) 0.48f else 0.28f), alpha)
         paint.style = Paint.Style.FILL
+        paint.shader = when (config.glassFinish) {
+            GlassFinish.IRIDESCENT -> LinearGradient(
+                rect.left, rect.top, rect.right, rect.bottom,
+                intArrayOf(topColor, withAlpha(config.primaryColor, alpha), withAlpha(config.secondaryColor, alpha), bottomColor),
+                floatArrayOf(0f, 0.34f, 0.72f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            else -> LinearGradient(rect.left, rect.top, rect.right, rect.bottom, topColor, bottomColor, Shader.TileMode.CLAMP)
+        }
         canvas.drawRoundRect(rect, radius, radius, paint)
         paint.shader = null
 
-        // Fine glass highlight; deliberately a simple gradient instead of a large blur.
-        val highlight = RectF(rect.left + radius * 0.7f, rect.top + dp(1f), rect.right - radius * 0.7f, rect.top + dp(3f))
-        paint.color = withAlpha(Color.WHITE, (18 + 24 * config.glowIntensity).toInt())
-        canvas.drawRoundRect(highlight, dp(2f), dp(2f), paint)
+        val save = canvas.save()
+        val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+        canvas.clipPath(clip)
+        when (config.glassFinish) {
+            GlassFinish.FROSTED -> {
+                paint.shader = LinearGradient(
+                    rect.left, rect.top, rect.left, rect.top + rect.height() * 0.54f,
+                    intArrayOf(withAlpha(Color.WHITE, (34 * config.glowIntensity).toInt()), Color.TRANSPARENT),
+                    floatArrayOf(0f, 1f), Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(rect, paint)
+                paint.shader = null
+                paint.color = withAlpha(Color.WHITE, (15 + 24 * config.glowIntensity).toInt())
+                canvas.drawRoundRect(
+                    RectF(rect.left + radius * 0.72f, rect.top + dp(2f), rect.right - radius * 0.72f, rect.top + dp(4f)),
+                    dp(2f), dp(2f), paint,
+                )
+            }
+            GlassFinish.IRIDESCENT -> {
+                paint.shader = LinearGradient(
+                    rect.left, rect.top, rect.right, rect.bottom,
+                    intArrayOf(
+                        withAlpha(Color.WHITE, (24 * config.glowIntensity).toInt()),
+                        withAlpha(config.glowColor, (52 * config.glowIntensity).toInt()),
+                        withAlpha(config.secondaryColor, (34 * config.glowIntensity).toInt()),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 0.38f, 0.72f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(rect, paint)
+                paint.shader = null
+                paint.color = withAlpha(Color.WHITE, (30 * config.glowIntensity).toInt())
+                val sheen = RectF(rect.left + radius * 0.8f, rect.top + dp(2f), rect.right - radius * 0.8f, rect.top + dp(3.5f))
+                canvas.drawRoundRect(sheen, dp(2f), dp(2f), paint)
+            }
+            GlassFinish.LIQUID -> {
+                val position = phase()
+                val highlightX = rect.left + rect.width() * (0.18f + 0.64f * position)
+                paint.shader = RadialGradient(
+                    highlightX,
+                    rect.top + rect.height() * 0.28f,
+                    rect.width() * 0.8f,
+                    intArrayOf(
+                        withAlpha(Color.WHITE, (70 * config.glowIntensity).toInt()),
+                        withAlpha(config.glowColor, (45 * config.glowIntensity).toInt()),
+                        Color.TRANSPARENT,
+                    ),
+                    floatArrayOf(0f, 0.34f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(rect, paint)
+                paint.shader = null
+                val streakLeft = highlightX - rect.width() * 0.15f
+                paint.shader = LinearGradient(
+                    streakLeft, rect.top, streakLeft + rect.width() * 0.3f, rect.top,
+                    intArrayOf(Color.TRANSPARENT, withAlpha(Color.WHITE, (42 * config.glowIntensity).toInt()), Color.TRANSPARENT),
+                    null,
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(RectF(rect.left, rect.top + dp(2f), rect.right, rect.top + dp(4f)), paint)
+                paint.shader = null
+            }
+            GlassFinish.CRYSTAL -> {
+                val leftFacet = Path().apply {
+                    moveTo(rect.left, rect.top)
+                    lineTo(rect.left + rect.width() * 0.45f, rect.top)
+                    lineTo(rect.left + rect.width() * 0.27f, rect.bottom)
+                    lineTo(rect.left, rect.bottom)
+                    close()
+                }
+                val centerFacet = Path().apply {
+                    moveTo(rect.left + rect.width() * 0.45f, rect.top)
+                    lineTo(rect.right, rect.top + rect.height() * 0.24f)
+                    lineTo(rect.right - rect.width() * 0.18f, rect.bottom)
+                    lineTo(rect.left + rect.width() * 0.27f, rect.bottom)
+                    close()
+                }
+                paint.color = withAlpha(config.primaryColor, (25 * config.glowIntensity).toInt())
+                canvas.drawPath(leftFacet, paint)
+                paint.color = withAlpha(config.secondaryColor, (28 * config.glowIntensity).toInt())
+                canvas.drawPath(centerFacet, paint)
+                paint.color = withAlpha(Color.WHITE, (24 * config.glowIntensity).toInt())
+                canvas.drawLine(rect.left + dp(5f), rect.top + dp(3f), rect.right - dp(8f), rect.top + dp(3f), paint)
+                paint.color = withAlpha(Color.WHITE, (15 * config.glowIntensity).toInt())
+                canvas.drawLine(rect.left + rect.width() * 0.28f, rect.bottom - dp(2f), rect.right - dp(12f), rect.bottom - dp(2f), paint)
+            }
+            GlassFinish.SMOKED -> {
+                paint.shader = LinearGradient(
+                    rect.left, rect.top, rect.left, rect.bottom,
+                    intArrayOf(withAlpha(Color.WHITE, (18 * config.glowIntensity).toInt()), Color.TRANSPARENT, withAlpha(Color.BLACK, 36)),
+                    floatArrayOf(0f, 0.45f, 1f),
+                    Shader.TileMode.CLAMP,
+                )
+                canvas.drawRect(rect, paint)
+                paint.shader = null
+            }
+        }
+        canvas.restoreToCount(save)
+        paint.shader = null
+        paint.style = Paint.Style.FILL
     }
 
     private fun drawBorder(canvas: Canvas, rect: RectF, radius: Float) {
@@ -619,6 +729,9 @@ class IslandCanvasView @JvmOverloads constructor(
         return buildList {
             if (answer != null) add(ActionSpec("Answer", ActivityActionDispatcher.Action.ACCEPT))
             if (decline != null) add(ActionSpec("Decline", ActivityActionDispatcher.Action.DECLINE))
+            item.remoteInputActions.firstOrNull()?.let { input ->
+                if (size < 3) add(ActionSpec(input.title.take(12), ActivityActionDispatcher.Action.REPLY, remoteInputActionIndex = input.actionIndex))
+            }
             if (size < 2 && item.hasContentIntent) add(ActionSpec("Open", ActivityActionDispatcher.Action.OPEN))
             if (size < 2 && item.canDismiss) add(ActionSpec("Dismiss", ActivityActionDispatcher.Action.DISMISS))
         }.take(3)
@@ -626,9 +739,18 @@ class IslandCanvasView @JvmOverloads constructor(
 
     private fun notificationActions(item: IslandActivity): List<ActionSpec> {
         val result = ArrayList<ActionSpec>(3)
-        if (item.hasContentIntent) result += ActionSpec("Open", ActivityActionDispatcher.Action.OPEN)
-        if (item.canDismiss) result += ActionSpec("Dismiss", ActivityActionDispatcher.Action.DISMISS)
-        item.actionLabels.take(2 - result.size).forEach { label ->
+        item.remoteInputActions.firstOrNull()?.let { input ->
+            result += ActionSpec(input.title.take(12), ActivityActionDispatcher.Action.REPLY, remoteInputActionIndex = input.actionIndex)
+        }
+        if (item.hasContentIntent && result.size < 3) result += ActionSpec("Open", ActivityActionDispatcher.Action.OPEN)
+        val markRead = item.actionLabels.firstOrNull { label ->
+            label.contains("read", true) || label.contains("seen", true) || label.contains("mark", true)
+        }
+        if (markRead != null && result.size < 3) {
+            result += ActionSpec(markRead.take(12), ActivityActionDispatcher.Action.NAMED_ACTION, namedAction = markRead)
+        }
+        if (item.canDismiss && result.size < 3) result += ActionSpec("Dismiss", ActivityActionDispatcher.Action.DISMISS)
+        item.actionLabels.filterNot { it == markRead }.take((3 - result.size).coerceAtLeast(0)).forEach { label ->
             result += ActionSpec(label.take(12), ActivityActionDispatcher.Action.NAMED_ACTION, namedAction = label)
         }
         return result
@@ -645,6 +767,7 @@ class IslandCanvasView @JvmOverloads constructor(
         val action: ActivityActionDispatcher.Action,
         val value: Long = 0L,
         val namedAction: String? = null,
+        val remoteInputActionIndex: Int? = null,
     )
 
     private fun drawActionRow(canvas: Canvas, rect: RectF, alpha: Float, specs: List<ActionSpec>) {
@@ -668,7 +791,7 @@ class IslandCanvasView @JvmOverloads constructor(
             canvas.drawRoundRect(button, dp(12f), dp(12f), paint)
             paint.style = Paint.Style.FILL
             drawLabel(canvas, spec.label, button.centerX(), button.centerY() + dp(3.2f), 9.5f, withAlpha(Color.WHITE, (alpha * 250).toInt()), true, button.width() - dp(8f), center = true)
-            actionHits += ActionHit(RectF(button), spec.action, spec.namedAction)
+            actionHits += ActionHit(RectF(button), spec.action, spec.namedAction, spec.remoteInputActionIndex)
         }
     }
 
@@ -716,7 +839,8 @@ class IslandCanvasView @JvmOverloads constructor(
                 paint.style = Paint.Style.FILL
                 val iconRect = RectF(rect.left + dp(7f), rect.centerY() - dp(7f), rect.left + dp(21f), rect.centerY() + dp(7f))
                 drawActivityIcon(canvas, iconRect, item, 255)
-                drawLabel(canvas, item.shortLabel, rect.left + dp(26f), rect.centerY() + dp(3.5f), 9f, Color.WHITE, true, rect.width() - dp(32f))
+                val miniLabel = if (item.notificationGroupSize > 1) "${item.shortLabel} ${item.notificationGroupSize}" else item.shortLabel
+                drawLabel(canvas, miniLabel, rect.left + dp(26f), rect.centerY() + dp(3.5f), 9f, Color.WHITE, true, rect.width() - dp(32f))
                 if (item.isPlaying || item.isOngoing) {
                     paint.color = item.kind.accent
                     canvas.drawCircle(rect.right - dp(6f), rect.top + dp(6f), dp(2f), paint)
@@ -733,7 +857,8 @@ class IslandCanvasView @JvmOverloads constructor(
                 canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
                 paint.style = Paint.Style.FILL
                 drawLabel(canvas, "+$hidden more", rect.centerX(), rect.centerY() + dp(3.5f), 9f, Color.WHITE, true, rect.width() - dp(8f), center = true)
-                activities.firstOrNull { it.id != mainItem()?.id && it !in items }?.let { miniHits[it.id] = RectF(rect) }
+                displayActivities().firstOrNull { candidate -> candidate.id != mainItem()?.id && items.none { it.id == candidate.id } }
+                    ?.let { miniHits[it.id] = RectF(rect) }
             }
         }
     }
@@ -819,22 +944,16 @@ class IslandCanvasView @JvmOverloads constructor(
         canvas.drawText(display, drawX, baseline, paint)
     }
 
-    private fun setSelected(activity: IslandActivity) {
-        if (selectedActivityId != activity.id) {
-            lastPixelStyle = mainItem()?.kind?.pixelStyle
-            selectedActivityId = activity.id
-            pixelTransitionStart = SystemClock.uptimeMillis()
-        }
-        setExpanded(true)
-        touchActivity()
-        invalidate()
-    }
+    private fun displayActivities(): List<IslandActivity> = ActivityPresentation.groupNotifications(activities)
 
-    private fun mainItem(): IslandActivity? = activities.firstOrNull { it.id == selectedActivityId } ?: activities.firstOrNull()
+    private fun mainItem(): IslandActivity? {
+        val displayed = displayActivities()
+        return displayed.firstOrNull { it.id == selectedActivityId } ?: displayed.firstOrNull()
+    }
 
     private fun miniItems(): List<IslandActivity> {
         val main = mainItem()
-        return activities.filter { it.id != main?.id }
+        return displayActivities().filter { it.id != main?.id }
     }
 
     private fun hasPersistentPriorityActivity(): Boolean = activities.any {
@@ -905,7 +1024,9 @@ class IslandCanvasView @JvmOverloads constructor(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (downAction == null && abs(event.x - downX) > dp(8f)) frameHandler.removeCallbacks(longPressRunnable)
+                if (downAction == null && (abs(event.x - downX) > dp(8f) || abs(event.y - downY) > dp(8f))) {
+                    frameHandler.removeCallbacks(longPressRunnable)
+                }
                 if (downMiniId != null && abs(event.x - downX) > dp(36f) && abs(event.y - downY) < dp(28f)) {
                     ActivityCoordinator.moveActivity(downMiniId!!, if (event.x > downX) 1 else -1)
                     miniDragged = true
@@ -929,7 +1050,7 @@ class IslandCanvasView @JvmOverloads constructor(
                 val deltaX = event.x - downX
                 val deltaY = event.y - downY
                 if (miniDragged) return true
-                val item = downMiniId?.let { id -> activities.firstOrNull { it.id == id } } ?: mainItem()
+                val item = downMiniId?.let { id -> displayActivities().firstOrNull { it.id == id } } ?: mainItem()
                 val seekRect = progressHit
                 if (seekRect?.contains(downX, downY) == true && item?.kind == ActivityKind.MEDIA && item.durationMs != null && item.durationMs > 0L) {
                     val position = (((event.x - seekRect.left) / seekRect.width()).coerceIn(0f, 1f) * item.durationMs).toLong()
@@ -939,42 +1060,41 @@ class IslandCanvasView @JvmOverloads constructor(
                 }
                 if (downAction != null) {
                     val hit = downAction!!
-                    ActivityActionDispatcher.perform(context, item, hit.action, namedAction = hit.label)
+                    ActivityActionDispatcher.perform(
+                        context,
+                        item,
+                        hit.action,
+                        namedAction = hit.label,
+                        remoteInputActionIndex = hit.remoteInputActionIndex,
+                    )
                     touchActivity()
                     invalidate()
                     return true
                 }
                 if (longPressHandled) return true
                 if (abs(deltaX) > dp(42f) || abs(deltaY) > dp(42f)) {
-                    if (abs(deltaY) > abs(deltaX)) {
-                        setExpanded(deltaY > 0f)
-                    } else {
-                        switchActivity(if (deltaX < 0f) 1 else -1)
+                    pendingTap?.let(frameHandler::removeCallbacks)
+                    pendingTap = null
+                    val horizontal = abs(deltaX) >= abs(deltaY)
+                    val behavior = if (horizontal) config.horizontalSwipeGesture else config.verticalSwipeGesture
+                    val direction = when {
+                        horizontal && deltaX < 0f -> 1
+                        horizontal -> -1
+                        deltaY > 0f -> 1
+                        else -> -1
                     }
+                    performGesture(behavior, direction, item)
                     return true
                 }
-                if (downMiniId != null) {
-                    val now = SystemClock.uptimeMillis()
-                    if (pendingTap != null && lastTapItemId == downMiniId && now - lastTapTime <= DOUBLE_TAP_MS) {
-                        pendingTap?.let(frameHandler::removeCallbacks)
-                        pendingTap = null
-                        val selected = item
-                        if (selected != null) ActivityActionDispatcher.perform(context, selected, ActivityActionDispatcher.Action.OPEN)
-                    } else {
-                        scheduleTap(downMiniId, true)
-                    }
+                val targetId = downMiniId ?: mainItem()?.id
+                val now = SystemClock.uptimeMillis()
+                if (pendingTap != null && lastTapItemId == targetId && now - lastTapTime <= DOUBLE_TAP_MS) {
+                    pendingTap?.let(frameHandler::removeCallbacks)
+                    pendingTap = null
+                    if (downMiniId != null && item != null) selectActivity(item)
+                    performGesture(config.doubleTapGesture, target = item)
                 } else {
-                    val now = SystemClock.uptimeMillis()
-                    val mainId = mainItem()?.id
-                    if (pendingTap != null && lastTapItemId == mainId && now - lastTapTime <= DOUBLE_TAP_MS) {
-                        pendingTap?.let(frameHandler::removeCallbacks)
-                        pendingTap = null
-                        val selected = mainItem()
-                        if (selected != null) ActivityActionDispatcher.perform(context, selected, ActivityActionDispatcher.Action.OPEN)
-                        else launchStudio()
-                    } else {
-                        scheduleTap(mainId, false)
-                    }
+                    scheduleTap(targetId, downMiniId != null)
                 }
                 return true
             }
@@ -984,33 +1104,60 @@ class IslandCanvasView @JvmOverloads constructor(
 
     private val longPressRunnable = Runnable {
         longPressHandled = true
-        touchActivity()
-        if (!expanded) setExpanded(true)
-        quickControls = true
-        invalidate()
-        announceForAccessibility("Quick controls")
+        performGesture(config.longPressGesture)
     }
 
     private fun scheduleTap(itemId: String?, mini: Boolean) {
         pendingTap?.let(frameHandler::removeCallbacks)
         lastTapTime = SystemClock.uptimeMillis()
         lastTapItemId = itemId
+        val behavior = config.tapGesture
         val runnable = Runnable {
             pendingTap = null
-            touchActivity()
-            if (mini && itemId != null) activities.firstOrNull { it.id == itemId }?.let(::setSelected)
-            else setExpanded(!expanded)
+            val target = itemId?.let { id -> displayActivities().firstOrNull { it.id == id } } ?: mainItem()
+            if (mini && target != null) selectActivity(target)
+            performGesture(behavior, target = target)
         }
         pendingTap = runnable
         frameHandler.postDelayed(runnable, DOUBLE_TAP_MS)
     }
 
-    private fun switchActivity(direction: Int) {
-        if (activities.isEmpty()) return
-        val current = activities.indexOfFirst { it.id == (selectedActivityId ?: mainItem()?.id) }.coerceAtLeast(0)
-        val next = (current + direction + activities.size) % activities.size
+    private fun selectActivity(activity: IslandActivity) {
+        if (selectedActivityId == activity.id) return
         lastPixelStyle = mainItem()?.kind?.pixelStyle
-        selectedActivityId = activities[next].id
+        selectedActivityId = activity.id
+        pixelTransitionStart = SystemClock.uptimeMillis()
+        heightChangeListener?.invoke()
+        invalidate()
+    }
+
+    private fun performGesture(behavior: GestureBehavior, direction: Int = 0, target: IslandActivity? = mainItem()) {
+        touchActivity()
+        when (behavior) {
+            GestureBehavior.NONE -> Unit
+            GestureBehavior.TOGGLE_EXPANSION -> setExpanded(!expanded)
+            GestureBehavior.OPEN_ACTIVITY -> {
+                if (target != null) ActivityActionDispatcher.perform(context, target, ActivityActionDispatcher.Action.OPEN)
+                else launchStudio()
+            }
+            GestureBehavior.QUICK_CONTROLS -> {
+                if (!expanded) setExpanded(true)
+                quickControls = true
+                invalidate()
+                announceForAccessibility("Quick controls")
+            }
+            GestureBehavior.SWITCH_ACTIVITY -> switchActivity(if (direction == 0) 1 else direction)
+            GestureBehavior.EXPAND_COLLAPSE -> setExpanded(if (direction == 0) !expanded else direction > 0)
+        }
+    }
+
+    private fun switchActivity(direction: Int) {
+        val displayed = displayActivities()
+        if (displayed.isEmpty()) return
+        val current = displayed.indexOfFirst { it.id == (selectedActivityId ?: mainItem()?.id) }.coerceAtLeast(0)
+        val next = (current + direction + displayed.size) % displayed.size
+        lastPixelStyle = mainItem()?.kind?.pixelStyle
+        selectedActivityId = displayed[next].id
         pixelTransitionStart = SystemClock.uptimeMillis()
         touchActivity()
         invalidate()

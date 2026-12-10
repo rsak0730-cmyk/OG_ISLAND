@@ -11,4 +11,10 @@
         <item name="android:windowSoftInputMode">adjustResize</item>
         <item name="android:windowNoTitle">true</item>
     </style>
+
+    <style name="Theme.OGIsland.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">#22D3EE</item>
+        <item name="android:windowSoftInputMode">stateAlwaysVisible|adjustResize</item>
+    </style>
 </resources>

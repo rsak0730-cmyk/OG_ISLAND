@@ -22,6 +22,15 @@ enum class ActivityKind(
     CHARGING("Charging", 10, 0xFF70E7B6.toInt(), PixelStyle.MORPHING),
 }
 
+data class NotificationInputAction(
+    val actionIndex: Int,
+    val title: String,
+    val resultKey: String,
+    val inputLabel: String = "Reply",
+    val choices: List<String> = emptyList(),
+    val allowsFreeForm: Boolean = true,
+)
+
 enum class PixelStyle {
     EQUALIZER,
     EXPLOSION,
@@ -53,6 +62,10 @@ data class IslandActivity(
     val hasContentIntent: Boolean = false,
     val canDismiss: Boolean = false,
     val actionLabels: List<String> = emptyList(),
+    val remoteInputActions: List<NotificationInputAction> = emptyList(),
+    val notificationGroupKey: String? = null,
+    val notificationGroupLabel: String? = null,
+    val notificationGroupSize: Int = 1,
     val updatedAtMs: Long = System.currentTimeMillis(),
 ) {
     val shortLabel: String

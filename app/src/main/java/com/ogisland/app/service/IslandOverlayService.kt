@@ -20,6 +20,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import com.ogisland.app.R
 import com.ogisland.app.core.ActivityCoordinator
+import com.ogisland.app.core.ActivityHistoryStore
 import com.ogisland.app.core.BatteryActivityMonitor
 import com.ogisland.app.core.BluetoothActivityMonitor
 import com.ogisland.app.core.CameraCutoutManager
@@ -58,6 +59,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
     private val observer = object : ActivityCoordinator.Observer {
         override fun onActivitiesChanged(activities: List<com.ogisland.app.model.IslandActivity>) {
             islandView?.setActivities(activities)
+            ActivityHistoryStore.recordSnapshot(this@IslandOverlayService, activities)
             updateOverlayGeometry()
         }
 

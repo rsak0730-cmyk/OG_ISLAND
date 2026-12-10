@@ -38,6 +38,20 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ui.NotificationReplyActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.OGIsland.Dialog"
+            android:windowSoftInputMode="stateAlwaysVisible|adjustResize" />
+
+        <activity
+            android:name=".ui.DragDropCopyActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="Copy text"
+            android:theme="@style/Theme.OGIsland.Dialog" />
+
         <service
             android:name=".service.IslandOverlayService"
             android:exported="false"

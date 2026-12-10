@@ -1,18 +1,25 @@
 package com.ogisland.app.core
 
 import android.app.Activity
-import android.content.ClipDescription
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.view.DragEvent
 import android.view.View
+import android.widget.Toast
+import com.ogisland.app.ui.DragDropCopyActivity
 
-/** Forwards only data an originating app has explicitly placed on Android's drag-and-drop clip. */
+/** Converts Android's explicit drag ClipData into a complete, type-aware destination chooser. */
 object DragShareManager {
+    private val releaseHandler = Handler(Looper.getMainLooper())
+    private val heldPermissions = LinkedHashSet<android.view.DragAndDropPermissions>()
+
     fun accepts(description: ClipDescription?): Boolean {
         if (description == null) return false
         val supported = listOf("text/*", "image/*", "video/*", "audio/*", "application/*", "*/*")
@@ -33,43 +40,97 @@ object DragShareManager {
 
     fun shareFromDrop(view: View, event: DragEvent): Boolean {
         if (event.action != DragEvent.ACTION_DROP || !accepts(event.clipDescription)) return false
+        val clip = event.clipData ?: return false
+        if (clip.itemCount == 0) return false
+        val hostActivity = activityFrom(view.context)
         val permissions = if (Build.VERSION.SDK_INT >= 24) {
-            activityFrom(view.context)?.let { activity ->
-                runCatching { activity.requestDragAndDropPermissions(event) }.getOrNull()
-            }
+            hostActivity?.let { activity -> runCatching { activity.requestDragAndDropPermissions(event) }.getOrNull() }
         } else null
+
         return try {
-            val clip = event.clipData ?: return false
-            val item = clip.getItemAt(0)
-            val uri = item.uri ?: item.intent?.data
-            val text = item.text?.toString() ?: item.htmlText
-            val mime = (0 until clip.description.mimeTypeCount)
-                .asSequence()
-                .map { clip.description.getMimeType(it) }
-                .firstOrNull { it != "text/uri-list" }
-                ?: "text/plain"
-            val share = Intent(Intent.ACTION_SEND).apply {
-                type = mime
-                when {
-                    uri != null -> {
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        clipData = ClipData.newUri(view.context.contentResolver, "Shared item", uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    text != null -> putExtra(Intent.EXTRA_TEXT, text)
-                    else -> {
-                        val firstUri = clip.getItemAt(0).uri as? Uri
-                        if (firstUri != null) putExtra(Intent.EXTRA_STREAM, firstUri)
-                    }
+            val uris = ArrayList<Uri>()
+            val texts = ArrayList<String>()
+            for (index in 0 until clip.itemCount) {
+                val item = clip.getItemAt(index)
+                val uri = item.uri ?: item.intent?.data
+                if (uri != null && uri !in uris) uris += uri
+                item.text?.toString()?.takeIf(String::isNotBlank)?.let(texts::add)
+                item.htmlText?.takeIf(String::isNotBlank)?.let { html ->
+                    if (item.text.isNullOrBlank()) texts += html
                 }
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            view.context.startActivity(Intent.createChooser(share, "Share with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (uris.isEmpty() && texts.isEmpty()) {
+                permissions?.release()
+                Toast.makeText(view.context, "This item has no shareable text or content URI", Toast.LENGTH_LONG).show()
+                return false
+            }
+            if (uris.isNotEmpty() && permissions == null) {
+                // Android grants URI drag access to Activities, not service-backed application-overlay Views.
+                // Reject instead of launching a chooser that would open with an expired/unavailable grant.
+                Toast.makeText(view.context, "Android did not provide temporary file access for this overlay drop", Toast.LENGTH_LONG).show()
+                return false
+            }
+
+            val mimeType = commonMimeType(clip.description)
+            val shareIntent = when {
+                uris.size > 1 -> Intent(Intent.ACTION_SEND_MULTIPLE)
+                else -> Intent(Intent.ACTION_SEND)
+            }.apply {
+                type = mimeType
+                if (uris.size > 1) putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                else uris.firstOrNull()?.let { putExtra(Intent.EXTRA_STREAM, it) }
+                if (texts.isNotEmpty()) putExtra(Intent.EXTRA_TEXT, texts.joinToString("\n"))
+                clipData = ClipData(clip)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Choose a destination")
+            val initialIntents = ArrayList<Intent>()
+            uris.singleOrNull()?.let { uri ->
+                initialIntents += Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, mimeType)
+                    clipData = ClipData(clip)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            }
+            texts.joinToString("\n").takeIf(String::isNotBlank)?.let { text ->
+                initialIntents += Intent(view.context, DragDropCopyActivity::class.java)
+                    .setAction(Intent.ACTION_PROCESS_TEXT)
+                    .putExtra(Intent.EXTRA_TEXT, text)
+            }
+            if (initialIntents.isNotEmpty()) {
+                chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, initialIntents.toTypedArray())
+            }
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            view.context.startActivity(chooser)
+            permissions?.let(::holdPermissionBriefly)
             true
         } catch (_: Exception) {
-            false
-        } finally {
             permissions?.release()
+            Toast.makeText(view.context, "Android could not open a destination for this item", Toast.LENGTH_LONG).show()
+            false
         }
     }
+
+    private fun commonMimeType(description: ClipDescription): String {
+        val mimeTypes = (0 until description.mimeTypeCount)
+            .map(description::getMimeType)
+            .filterNot { it == "text/uri-list" }
+            .distinct()
+        val specificTypes = mimeTypes.filter { '/' in it && !it.endsWith("/*") }.distinct()
+        return when {
+            specificTypes.size > 1 -> "*/*"
+            specificTypes.isNotEmpty() -> specificTypes.first()
+            else -> mimeTypes.firstOrNull() ?: "*/*"
+        }
+    }
+
+    private fun holdPermissionBriefly(permission: android.view.DragAndDropPermissions) {
+        synchronized(heldPermissions) { heldPermissions += permission }
+        releaseHandler.postDelayed({
+            synchronized(heldPermissions) { heldPermissions.remove(permission) }
+            runCatching { permission.release() }
+        }, PERMISSION_HOLD_MS)
+    }
+
+    private const val PERMISSION_HOLD_MS = 5 * 60 * 1_000L
 }

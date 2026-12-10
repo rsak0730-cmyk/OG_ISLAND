@@ -48,6 +48,23 @@ enum class ExpansionStyle(val title: String) {
     SPRING_MORPH("Spring Morph"),
 }
 
+enum class GlassFinish(val title: String) {
+    FROSTED("Frosted glass"),
+    IRIDESCENT("Iridescent glass"),
+    LIQUID("Liquid glass"),
+    CRYSTAL("Crystal facets"),
+    SMOKED("Smoked glass"),
+}
+
+enum class GestureBehavior(val title: String) {
+    NONE("Disabled"),
+    TOGGLE_EXPANSION("Expand / collapse"),
+    OPEN_ACTIVITY("Open source app"),
+    QUICK_CONTROLS("Quick controls"),
+    SWITCH_ACTIVITY("Switch activity"),
+    EXPAND_COLLAPSE("Expand or collapse by direction"),
+}
+
 enum class AnimationQuality(val title: String, val frameDelayMs: Long) {
     BATTERY_SAVER("Battery Saver", 42L),
     BALANCED("Balanced", 32L),
@@ -66,7 +83,13 @@ data class IslandConfig(
     val animationSpeed: Float = 1f,
     val borderStyle: BorderStyle = BorderStyle.NEON_SWIMMER,
     val expansionStyle: ExpansionStyle = ExpansionStyle.LIQUID_MORPH,
+    val glassFinish: GlassFinish = GlassFinish.FROSTED,
     val pixelStyle: PixelStyle = PixelStyle.EQUALIZER,
+    val tapGesture: GestureBehavior = GestureBehavior.TOGGLE_EXPANSION,
+    val doubleTapGesture: GestureBehavior = GestureBehavior.OPEN_ACTIVITY,
+    val longPressGesture: GestureBehavior = GestureBehavior.QUICK_CONTROLS,
+    val horizontalSwipeGesture: GestureBehavior = GestureBehavior.SWITCH_ACTIVITY,
+    val verticalSwipeGesture: GestureBehavior = GestureBehavior.EXPAND_COLLAPSE,
     val quality: AnimationQuality = AnimationQuality.BALANCED,
     val autoCollapseSeconds: Int = 6,
     val miniPillsEnabled: Boolean = true,
@@ -97,7 +120,13 @@ class IslandSettings(context: Context) {
         animationSpeed = prefs.getFloat("speed", 1f).coerceIn(0.25f, 2.5f),
         borderStyle = enumValue(prefs.getString("border_style", null), BorderStyle.NEON_SWIMMER),
         expansionStyle = enumValue(prefs.getString("expansion_style", null), ExpansionStyle.LIQUID_MORPH),
+        glassFinish = enumValue(prefs.getString("glass_finish", null), GlassFinish.FROSTED),
         pixelStyle = enumValue(prefs.getString("pixel_style", null), PixelStyle.EQUALIZER),
+        tapGesture = enumValue(prefs.getString("gesture_tap", null), GestureBehavior.TOGGLE_EXPANSION),
+        doubleTapGesture = enumValue(prefs.getString("gesture_double_tap", null), GestureBehavior.OPEN_ACTIVITY),
+        longPressGesture = enumValue(prefs.getString("gesture_long_press", null), GestureBehavior.QUICK_CONTROLS),
+        horizontalSwipeGesture = enumValue(prefs.getString("gesture_horizontal", null), GestureBehavior.SWITCH_ACTIVITY),
+        verticalSwipeGesture = enumValue(prefs.getString("gesture_vertical", null), GestureBehavior.EXPAND_COLLAPSE),
         quality = enumValue(prefs.getString("quality", null), AnimationQuality.BALANCED),
         autoCollapseSeconds = prefs.getInt("collapse_seconds", 6).coerceAtLeast(0),
         miniPillsEnabled = prefs.getBoolean("mini_pills", true),
@@ -121,7 +150,13 @@ class IslandSettings(context: Context) {
             .putFloat("speed", config.animationSpeed.coerceIn(0.25f, 2.5f))
             .putString("border_style", config.borderStyle.name)
             .putString("expansion_style", config.expansionStyle.name)
+            .putString("glass_finish", config.glassFinish.name)
             .putString("pixel_style", config.pixelStyle.name)
+            .putString("gesture_tap", config.tapGesture.name)
+            .putString("gesture_double_tap", config.doubleTapGesture.name)
+            .putString("gesture_long_press", config.longPressGesture.name)
+            .putString("gesture_horizontal", config.horizontalSwipeGesture.name)
+            .putString("gesture_vertical", config.verticalSwipeGesture.name)
             .putString("quality", config.quality.name)
             .putInt("collapse_seconds", config.autoCollapseSeconds.coerceAtLeast(0))
             .putBoolean("mini_pills", config.miniPillsEnabled)
@@ -149,6 +184,14 @@ class IslandSettings(context: Context) {
         ActivityCoordinator.setPriorityOrder(normalized)
     }
 
+    fun isActivityHistoryEnabled(): Boolean = prefs.getBoolean("history_enabled", false)
+
+    fun setActivityHistoryEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("history_enabled", enabled).apply()
+        ActivityHistoryStore.resetTransientState()
+        ActivityCoordinator.notifySettingsChanged()
+    }
+
     fun savePreset(name: String, config: IslandConfig) {
         val key = presetKey(name)
         val json = JSONObject()
@@ -162,7 +205,13 @@ class IslandSettings(context: Context) {
             .put("speed", config.animationSpeed.toDouble())
             .put("borderStyle", config.borderStyle.name)
             .put("expansionStyle", config.expansionStyle.name)
+            .put("glassFinish", config.glassFinish.name)
             .put("pixelStyle", config.pixelStyle.name)
+            .put("tapGesture", config.tapGesture.name)
+            .put("doubleTapGesture", config.doubleTapGesture.name)
+            .put("longPressGesture", config.longPressGesture.name)
+            .put("horizontalSwipeGesture", config.horizontalSwipeGesture.name)
+            .put("verticalSwipeGesture", config.verticalSwipeGesture.name)
             .put("quality", config.quality.name)
             .put("collapse", config.autoCollapseSeconds)
             .put("mini", config.miniPillsEnabled)
@@ -196,7 +245,13 @@ class IslandSettings(context: Context) {
                 animationSpeed = json.optDouble("speed", current.animationSpeed.toDouble()).toFloat(),
                 borderStyle = enumValue(json.optString("borderStyle"), current.borderStyle),
                 expansionStyle = enumValue(json.optString("expansionStyle"), current.expansionStyle),
+                glassFinish = enumValue(json.optString("glassFinish"), current.glassFinish),
                 pixelStyle = enumValue(json.optString("pixelStyle"), current.pixelStyle),
+                tapGesture = enumValue(json.optString("tapGesture"), current.tapGesture),
+                doubleTapGesture = enumValue(json.optString("doubleTapGesture"), current.doubleTapGesture),
+                longPressGesture = enumValue(json.optString("longPressGesture"), current.longPressGesture),
+                horizontalSwipeGesture = enumValue(json.optString("horizontalSwipeGesture"), current.horizontalSwipeGesture),
+                verticalSwipeGesture = enumValue(json.optString("verticalSwipeGesture"), current.verticalSwipeGesture),
                 quality = enumValue(json.optString("quality"), current.quality),
                 autoCollapseSeconds = json.optInt("collapse", current.autoCollapseSeconds),
                 miniPillsEnabled = json.optBoolean("mini", current.miniPillsEnabled),

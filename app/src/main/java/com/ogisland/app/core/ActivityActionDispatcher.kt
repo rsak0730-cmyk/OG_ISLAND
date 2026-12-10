@@ -7,6 +7,7 @@ import android.provider.Settings
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.IslandActivity
 import com.ogisland.app.service.IslandNotificationListenerService
+import com.ogisland.app.ui.NotificationReplyActivity
 import com.ogisland.app.service.NotificationAction
 
 /** Routes visible controls to platform APIs or to the originating app's public notification actions. */
@@ -27,6 +28,7 @@ object ActivityActionDispatcher {
         BLUETOOTH_SETTINGS,
         BATTERY_SETTINGS,
         NAMED_ACTION,
+        REPLY,
     }
 
     fun perform(
@@ -35,9 +37,11 @@ object ActivityActionDispatcher {
         action: Action,
         value: Long = 0L,
         namedAction: String? = null,
+        remoteInputActionIndex: Int? = null,
     ): Boolean {
         val app = context.applicationContext
         if (activity == null) return false
+        if (action == Action.REPLY) return launchReply(context, activity, remoteInputActionIndex)
         return when (activity.kind) {
             ActivityKind.MEDIA -> when (action) {
                 Action.PLAY_PAUSE -> {
@@ -87,6 +91,27 @@ object ActivityActionDispatcher {
                 Action.NAMED_ACTION -> notificationAction(activity, NotificationAction.NAMED(namedAction.orEmpty()))
                 else -> false
             }
+        }
+    }
+
+    private fun launchReply(context: Context, activity: IslandActivity, actionIndex: Int?): Boolean {
+        val key = activity.notificationKey ?: return false
+        val input = activity.remoteInputActions.firstOrNull { it.actionIndex == actionIndex }
+            ?: activity.remoteInputActions.firstOrNull()
+            ?: return false
+        return try {
+            val intent = Intent(context, NotificationReplyActivity::class.java)
+                .putExtra(NotificationReplyActivity.EXTRA_NOTIFICATION_KEY, key)
+                .putExtra(NotificationReplyActivity.EXTRA_ACTION_INDEX, input.actionIndex)
+                .putExtra(NotificationReplyActivity.EXTRA_RESULT_KEY, input.resultKey)
+                .putExtra(NotificationReplyActivity.EXTRA_INPUT_LABEL, input.inputLabel)
+                .putStringArrayListExtra(NotificationReplyActivity.EXTRA_CHOICES, ArrayList(input.choices))
+                .putExtra(NotificationReplyActivity.EXTRA_ALLOW_FREE_FORM, input.allowsFreeForm)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -1,6 +1,8 @@
 package com.ogisland.app.core
 
 import com.ogisland.app.model.ActivityKind
+import com.ogisland.app.model.ActivityPresentation
+import com.ogisland.app.model.IslandActivity
 import com.ogisland.app.model.PixelStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -39,5 +41,40 @@ class EngineCatalogTest {
         assertTrue(IslandTheme.entries.all { theme ->
             listOf(theme.primary, theme.secondary, theme.glow, theme.surface).all { (it ushr 24) == 0xFF }
         })
+    }
+
+    @Test
+    fun notificationChildrenFromSameGroupRenderAsOnePill() {
+        val grouped = ActivityPresentation.groupNotifications(
+            listOf(
+                IslandActivity(
+                    id = "n1", kind = ActivityKind.NOTIFICATION, title = "Alex", detail = "New message",
+                    notificationGroupKey = "messages", notificationGroupLabel = "Chat", notificationGroupSize = 2,
+                ),
+                IslandActivity(
+                    id = "n2", kind = ActivityKind.NOTIFICATION, title = "Alex", detail = "Photo received",
+                    notificationGroupKey = "messages", notificationGroupLabel = "Chat", notificationGroupSize = 2,
+                ),
+                IslandActivity(id = "media", kind = ActivityKind.MEDIA, title = "Track"),
+            ),
+        )
+
+        assertEquals(2, grouped.size)
+        assertEquals("Chat", grouped.first().title)
+        assertEquals(2, grouped.first().notificationGroupSize)
+        assertTrue(grouped.first().detail.startsWith("2 notifications"))
+        assertEquals("media", grouped[1].id)
+    }
+
+    @Test
+    fun glassFinishesAndGestureActionsAreConfigurableCatalogs() {
+        assertEquals(5, GlassFinish.entries.size)
+        assertEquals(6, GestureBehavior.entries.size)
+        val defaults = IslandConfig()
+        assertEquals(GestureBehavior.TOGGLE_EXPANSION, defaults.tapGesture)
+        assertEquals(GestureBehavior.OPEN_ACTIVITY, defaults.doubleTapGesture)
+        assertEquals(GestureBehavior.QUICK_CONTROLS, defaults.longPressGesture)
+        assertEquals(GestureBehavior.SWITCH_ACTIVITY, defaults.horizontalSwipeGesture)
+        assertEquals(GestureBehavior.EXPAND_COLLAPSE, defaults.verticalSwipeGesture)
     }
 }

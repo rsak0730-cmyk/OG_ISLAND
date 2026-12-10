@@ -25,9 +25,12 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.ogisland.app.core.ActivityCoordinator
+import com.ogisland.app.core.ActivityHistoryStore
 import com.ogisland.app.core.AnimationQuality
 import com.ogisland.app.core.BorderStyle
 import com.ogisland.app.core.ExpansionStyle
+import com.ogisland.app.core.GestureBehavior
+import com.ogisland.app.core.GlassFinish
 import com.ogisland.app.core.IslandConfig
 import com.ogisland.app.core.IslandRuntime
 import com.ogisland.app.core.IslandSettings
@@ -36,8 +39,11 @@ import com.ogisland.app.core.PlatformPermissions
 import com.ogisland.app.core.StopwatchEngine
 import com.ogisland.app.core.TimerEngine
 import com.ogisland.app.model.ActivityKind
+import com.ogisland.app.model.ActivityPresentation
 import com.ogisland.app.model.PixelStyle
 import com.ogisland.app.service.IslandOverlayService
+import java.text.DateFormat
+import java.util.Date
 
 /** Native Android setup dashboard and local Island Studio. */
 class MainActivity : Activity() {
@@ -179,7 +185,7 @@ class MainActivity : Activity() {
         permissionRow(
             permissionsCard,
             "Notification & media access",
-            if (PlatformPermissions.hasNotificationAccess(this)) "Granted · activity details remain local" else "Optional · music sessions and notification mini pills",
+            if (PlatformPermissions.hasNotificationAccess(this)) "Granted · actions and replies stay on-device" else "Optional · media, notification actions and supported quick replies",
             PlatformPermissions.hasNotificationAccess(this),
         ) { requestNotificationAccess() }
         if (Build.VERSION.SDK_INT >= 31) {
@@ -213,7 +219,7 @@ class MainActivity : Activity() {
 
         val activityCard = card(parent)
         activityCard.addView(sectionTitle("What is active now"))
-        val active = ActivityCoordinator.snapshot()
+        val active = ActivityPresentation.groupNotifications(ActivityCoordinator.snapshot())
         if (active.isEmpty()) {
             activityCard.addView(label("No activities are active. Start music, a timer or connect a device to see independent mini pills here.", 12f, 0xFF94A8BB.toInt(), false))
         } else {
@@ -231,6 +237,38 @@ class MainActivity : Activity() {
                 row.addView(copy, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                 activityCard.addView(row)
             }
+        }
+
+        val historyCard = card(parent)
+        historyCard.addView(sectionTitle("Local activity history"))
+        val historyEnabled = settings.isActivityHistoryEnabled()
+        val historyCount = ActivityHistoryStore.entries(this).size
+        historyCard.addView(label(
+            if (historyEnabled) "On · titles and timestamps stay on this device. Notification message bodies are never recorded."
+            else "Off by default · turn on to keep a compact, on-device activity timeline.",
+            11f,
+            0xFF9BAFC2.toInt(),
+            false,
+        ).apply { setPadding(0, 0, 0, dp(8)) })
+        historyCard.addView(secondaryButton(if (historyEnabled) "View activity history ($historyCount)" else "Enable local history") {
+            if (historyEnabled) showActivityHistory() else {
+                settings.setActivityHistoryEnabled(true)
+                ActivityHistoryStore.recordSnapshot(this, ActivityCoordinator.snapshot())
+                Toast.makeText(this, "Local activity history enabled", Toast.LENGTH_SHORT).show()
+                render()
+            }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)))
+        if (!historyEnabled && historyCount > 0) {
+            historyCard.addView(textButton("View or clear saved history", 11f, 0xFF91A5B9.toInt(), false) {
+                showActivityHistory()
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { topMargin = dp(3) })
+        }
+        if (historyEnabled) {
+            historyCard.addView(textButton("Turn history off", 11f, 0xFF91A5B9.toInt(), false) {
+                settings.setActivityHistoryEnabled(false)
+                Toast.makeText(this, "Local activity history disabled", Toast.LENGTH_SHORT).show()
+                render()
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(38)).apply { topMargin = dp(3) })
         }
 
         val limitations = card(parent)
@@ -273,6 +311,7 @@ class MainActivity : Activity() {
         animation.addView(sectionTitle("Animation engine"))
         addEnumSpinner(animation, "Border animation", BorderStyle.entries.map { it.title }, BorderStyle.entries.indexOf(current.borderStyle)) { index -> current = current.copy(borderStyle = BorderStyle.entries[index]); savePreview(current) }
         addEnumSpinner(animation, "Expansion morph", ExpansionStyle.entries.map { it.title }, ExpansionStyle.entries.indexOf(current.expansionStyle)) { index -> current = current.copy(expansionStyle = ExpansionStyle.entries[index]); savePreview(current) }
+        addEnumSpinner(animation, "Glass finish", GlassFinish.entries.map { it.title }, GlassFinish.entries.indexOf(current.glassFinish)) { index -> current = current.copy(glassFinish = GlassFinish.entries[index]); savePreview(current) }
         addEnumSpinner(animation, "Pixel matrix", PixelStyle.entries.map { it.name.lowercase().replaceFirstChar(Char::uppercase) }, PixelStyle.entries.indexOf(current.pixelStyle)) { index -> current = current.copy(pixelStyle = PixelStyle.entries[index]); savePreview(current) }
         addEnumSpinner(animation, "Animation quality", AnimationQuality.entries.map { it.title }, AnimationQuality.entries.indexOf(current.quality)) { index -> current = current.copy(quality = AnimationQuality.entries[index]); savePreview(current) }
         addSlider(animation, "Glow intensity", 0, 100, (current.glowIntensity * 100).toInt(), "%") { value -> current = current.copy(glowIntensity = value / 100f); savePreview(current) }
@@ -297,8 +336,22 @@ class MainActivity : Activity() {
                     render()
                 }.show()
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(7) })
-        val gestureText = "Tap · expand   Double tap · open app   Hold · quick controls\nSwipe left/right · switch activity   Swipe up · collapse   Swipe down · expand"
-        behaviour.addView(label(gestureText, 11f, 0xFF9BAFC2.toInt(), false).apply { setPadding(0, dp(12), 0, dp(4)) })
+        val tapChoices = listOf(GestureBehavior.NONE, GestureBehavior.TOGGLE_EXPANSION, GestureBehavior.OPEN_ACTIVITY, GestureBehavior.QUICK_CONTROLS)
+        val doubleTapChoices = listOf(GestureBehavior.NONE, GestureBehavior.OPEN_ACTIVITY, GestureBehavior.TOGGLE_EXPANSION, GestureBehavior.QUICK_CONTROLS)
+        val longPressChoices = listOf(GestureBehavior.NONE, GestureBehavior.QUICK_CONTROLS, GestureBehavior.TOGGLE_EXPANSION, GestureBehavior.OPEN_ACTIVITY)
+        val horizontalChoices = listOf(GestureBehavior.NONE, GestureBehavior.SWITCH_ACTIVITY, GestureBehavior.EXPAND_COLLAPSE)
+        val verticalChoices = listOf(GestureBehavior.NONE, GestureBehavior.EXPAND_COLLAPSE, GestureBehavior.SWITCH_ACTIVITY)
+        addEnumSpinner(behaviour, "Tap", tapChoices.map { it.title }, tapChoices.indexOf(current.tapGesture)) { index -> current = current.copy(tapGesture = tapChoices[index]); savePreview(current) }
+        addEnumSpinner(behaviour, "Double tap", doubleTapChoices.map { it.title }, doubleTapChoices.indexOf(current.doubleTapGesture)) { index -> current = current.copy(doubleTapGesture = doubleTapChoices[index]); savePreview(current) }
+        addEnumSpinner(behaviour, "Long press", longPressChoices.map { it.title }, longPressChoices.indexOf(current.longPressGesture)) { index -> current = current.copy(longPressGesture = longPressChoices[index]); savePreview(current) }
+        addEnumSpinner(behaviour, "Horizontal swipe", horizontalChoices.map { it.title }, horizontalChoices.indexOf(current.horizontalSwipeGesture)) { index -> current = current.copy(horizontalSwipeGesture = horizontalChoices[index]); savePreview(current) }
+        addEnumSpinner(behaviour, "Vertical swipe", verticalChoices.map { it.title }, verticalChoices.indexOf(current.verticalSwipeGesture)) { index -> current = current.copy(verticalSwipeGesture = verticalChoices[index]); savePreview(current) }
+        behaviour.addView(label("Gesture choices apply to the live island and remain saved on this device.", 10.5f, 0xFF9BAFC2.toInt(), false).apply { setPadding(0, dp(5), 0, dp(6)) })
+        addToggle(behaviour, "Keep local activity history (titles only)", settings.isActivityHistoryEnabled()) { enabled ->
+            settings.setActivityHistoryEnabled(enabled)
+            if (enabled) ActivityHistoryStore.recordSnapshot(this, ActivityCoordinator.snapshot())
+            Toast.makeText(this, if (enabled) "Local activity history enabled" else "Local activity history disabled", Toast.LENGTH_SHORT).show()
+        }
 
         val priorities = card(parent)
         priorities.addView(sectionTitle("Activity priority & ordering"))
@@ -326,7 +379,27 @@ class MainActivity : Activity() {
 
         val privacy = card(parent)
         privacy.addView(sectionTitle("Privacy & limits"))
-        privacy.addView(label("Notification previews are read only after you grant Notification Access, and stay local. Music buttons use the active MediaSession. Call and download actions are shown only when the originating notification publishes those actions. Android does not expose private video metadata or unrestricted audio levels to an overlay.", 11f, 0xFF9BAFC2.toInt(), false))
+        privacy.addView(label("Notification previews stay local. Replies and mark-as-read actions appear only when the source notification publishes a RemoteInput or matching action, and you confirm any reply before sending. Activity history is opt-in, stores titles only, and can be cleared here. Android does not expose private video metadata or unrestricted audio levels to an overlay.", 11f, 0xFF9BAFC2.toInt(), false))
+    }
+
+    private fun showActivityHistory() {
+        val entries = ActivityHistoryStore.entries(this).asReversed()
+        val builder = AlertDialog.Builder(this).setTitle("Recent activity")
+        if (entries.isEmpty()) {
+            builder.setMessage("No activity has been recorded yet. History starts when the island service observes an activity.")
+        } else {
+            val formatter = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+            val rows = entries.map { entry ->
+                "${formatter.format(Date(entry.timestampMs))}  ·  ${entry.event}\n${entry.kind}: ${entry.title}"
+            }
+            builder.setAdapter(ArrayAdapter(this, android.R.layout.simple_list_item_1, rows)) { _, _ -> }
+        }
+        builder.setNeutralButton("Clear history") { _, _ ->
+            ActivityHistoryStore.clear(this)
+            Toast.makeText(this, "Activity history cleared", Toast.LENGTH_SHORT).show()
+            render()
+        }
+        builder.setPositiveButton("Done", null).show()
     }
 
     private fun savePreview(config: IslandConfig) {
