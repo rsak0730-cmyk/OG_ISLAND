@@ -28,7 +28,25 @@ jobs:
         uses: android-actions/setup-android@v4
 
       - name: Run unit tests and build APK
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:assembleDebug
+        shell: bash
+        run: |
+          set +e
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee gradle-build.log
+          result=${PIPESTATUS[0]}
+          set -e
+          if [ "$result" -ne 0 ]; then
+            tail -n 35 gradle-build.log | python3 -c 'import sys; message = sys.stdin.read().replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"); print(f"::error title=Gradle output tail::{message}")'
+            exit "$result"
+          fi
+
+      - name: Upload Gradle log on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: OG-Island-gradle-log
+          path: gradle-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7
