@@ -27,6 +27,9 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
+      - name: Verify project structure
+        run: python3 tools/verify_project.py
+
       - name: Run unit tests and build APK
         shell: bash
         run: |

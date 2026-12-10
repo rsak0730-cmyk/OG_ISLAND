@@ -3,8 +3,10 @@ package com.ogisland.app.core
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.ActivityPresentation
 import com.ogisland.app.model.IslandActivity
+import com.ogisland.app.model.NotificationActionLabels
 import com.ogisland.app.model.PixelStyle
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,6 +66,33 @@ class EngineCatalogTest {
         assertEquals(2, grouped.first().notificationGroupSize)
         assertTrue(grouped.first().detail.startsWith("2 notifications"))
         assertEquals("media", grouped[1].id)
+    }
+
+    @Test
+    fun mediaPositionAdvancesBetweenSessionUpdatesAndStaysStillWhenPaused() {
+        assertEquals(13_000L, PlaybackPositionEstimator.estimate(10_000L, 1_000L, 3_000L, 1.5f, advancing = true)!!)
+        assertEquals(10_000L, PlaybackPositionEstimator.estimate(10_000L, 1_000L, 3_000L, 1f, advancing = false)!!)
+        assertTrue(PlaybackPositionEstimator.estimate(-1L, 1_000L, 3_000L, 1f, advancing = true) == null)
+    }
+
+    @Test
+    fun downloadShortcutAcceptsOnlyWellFormedHttpsUrlsWithoutCredentials() {
+        assertTrue(DownloadManagerActivityMonitor.isHttpsUrl("https://example.com/file.zip"))
+        assertTrue(DownloadManagerActivityMonitor.isHttpsUrl("HTTPS://example.com:8443/file"))
+        assertFalse(DownloadManagerActivityMonitor.isHttpsUrl("http://example.com/file"))
+        assertFalse(DownloadManagerActivityMonitor.isHttpsUrl("https://user@example.com/file"))
+        assertFalse(DownloadManagerActivityMonitor.isHttpsUrl("https://example.com:70000/file"))
+        assertFalse(DownloadManagerActivityMonitor.isHttpsUrl("not a URL"))
+    }
+
+    @Test
+    fun markReadActionMatcherRejectsUnreadAndUnrelatedSourceActions() {
+        assertTrue(NotificationActionLabels.isMarkRead("Mark as read"))
+        assertTrue(NotificationActionLabels.isMarkRead("Mark read"))
+        assertTrue(NotificationActionLabels.isMarkRead("Mark as seen"))
+        assertFalse(NotificationActionLabels.isMarkRead("Mark as unread"))
+        assertFalse(NotificationActionLabels.isMarkRead("Mark as spam"))
+        assertFalse(NotificationActionLabels.isMarkRead("Read more"))
     }
 
     @Test

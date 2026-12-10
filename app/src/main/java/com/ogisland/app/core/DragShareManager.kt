@@ -111,6 +111,31 @@ object DragShareManager {
         }
     }
 
+    /** Reliable picker-based share route for files when an overlay drag cannot receive URI grants. */
+    fun shareUris(context: Context, uris: List<Uri>, mimeType: String = "*/*"): Boolean {
+        val uniqueUris = uris.distinct()
+        if (uniqueUris.isEmpty()) return false
+        return try {
+            val multiple = uniqueUris.size > 1
+            val shareIntent = Intent(if (multiple) Intent.ACTION_SEND_MULTIPLE else Intent.ACTION_SEND).apply {
+                type = mimeType.ifBlank { "*/*" }
+                if (multiple) putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uniqueUris))
+                else putExtra(Intent.EXTRA_STREAM, uniqueUris.first())
+                val clip = ClipData.newUri(context.contentResolver, "OG Island files", uniqueUris.first())
+                uniqueUris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+                clipData = clip
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(shareIntent, "Share selected files")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(chooser)
+            true
+        } catch (_: Exception) {
+            Toast.makeText(context, "Android could not share the selected file", Toast.LENGTH_LONG).show()
+            false
+        }
+    }
+
     private fun commonMimeType(description: ClipDescription): String {
         val mimeTypes = (0 until description.mimeTypeCount)
             .map(description::getMimeType)

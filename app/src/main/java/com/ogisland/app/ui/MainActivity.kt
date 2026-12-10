@@ -3,7 +3,9 @@ package com.ogisland.app.ui
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -28,6 +30,7 @@ import com.ogisland.app.core.ActivityCoordinator
 import com.ogisland.app.core.ActivityHistoryStore
 import com.ogisland.app.core.AnimationQuality
 import com.ogisland.app.core.DownloadManagerActivityMonitor
+import com.ogisland.app.core.DragShareManager
 import com.ogisland.app.core.BorderStyle
 import com.ogisland.app.core.ExpansionStyle
 import com.ogisland.app.core.GestureBehavior
@@ -44,6 +47,8 @@ import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.ActivityPresentation
 import com.ogisland.app.model.PixelStyle
 import com.ogisland.app.service.IslandOverlayService
+import com.ogisland.app.service.SavedScreenRecording
+import com.ogisland.app.service.ScreenRecordingService
 import java.text.DateFormat
 import java.util.Date
 
@@ -55,11 +60,19 @@ class MainActivity : Activity() {
     private var preview: IslandCanvasView? = null
     private var currentRoot: LinearLayout? = null
     private var pendingPresetExport: String? = null
+    private var pendingHistoryExport: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = IslandSettings(this)
+        studioSelected = savedInstanceState?.getBoolean(STATE_STUDIO_SELECTED) ?: false
+        pendingEnable = savedInstanceState?.getBoolean(STATE_PENDING_ENABLE) ?: false
+        pendingPresetExport = savedInstanceState?.getString(STATE_PENDING_PRESET_EXPORT)
+        pendingHistoryExport = savedInstanceState?.getString(STATE_PENDING_HISTORY_EXPORT)
         ActivityCoordinator.setPriorityOrder(settings.priorityOrder())
+        TimerEngine.resume(this)
+        StopwatchEngine.resume(this)
+        ScreenRecordingService.publishLast(this)
         window.statusBarColor = Color.rgb(6, 11, 20)
         window.navigationBarColor = Color.rgb(6, 11, 20)
         window.decorView.systemUiVisibility = 0
@@ -70,6 +83,10 @@ class MainActivity : Activity() {
         super.onResume()
         if (::settings.isInitialized) {
             ActivityCoordinator.setPriorityOrder(settings.priorityOrder())
+            TimerEngine.resume(this)
+            StopwatchEngine.resume(this)
+            ScreenRecordingService.publishLast(this)
+            ScreenRecordingService.consumeLastError()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
             if (currentRoot != null) render()
         }
     }
@@ -78,6 +95,36 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         when (requestCode) {
+            REQUEST_SHARE_FILES -> {
+                if (resultCode != RESULT_OK || data == null) return
+                val uris = buildList<Uri> {
+                    data.clipData?.let { clip ->
+                        for (index in 0 until clip.itemCount) clip.getItemAt(index).uri?.let(::add)
+                    }
+                    data.data?.let(::add)
+                }.distinct()
+                if (uris.isEmpty()) {
+                    Toast.makeText(this, "No files were selected", Toast.LENGTH_SHORT).show()
+                    return
+                }
+                val types = uris.mapNotNull { uri -> runCatching { contentResolver.getType(uri) }.getOrNull() }.distinct()
+                DragShareManager.shareUris(this, uris, types.singleOrNull() ?: "*/*")
+            }
+            REQUEST_SCREEN_CAPTURE -> {
+                if (resultCode == RESULT_OK && data != null) startScreenRecordingService(resultCode, data)
+                else {
+                    ScreenRecordingService.cancelStart()
+                    Toast.makeText(this, "Screen recording was not started", Toast.LENGTH_SHORT).show()
+                    render()
+                }
+            }
+            REQUEST_EXPORT_HISTORY -> {
+                val document = pendingHistoryExport
+                pendingHistoryExport = null
+                if (resultCode != RESULT_OK || data?.data == null || document == null) return
+                val saved = writeDocument(data.data!!, document)
+                Toast.makeText(this, if (saved) "Activity history exported" else "Could not write the history file", Toast.LENGTH_LONG).show()
+            }
             REQUEST_EXPORT_PRESET -> {
                 val document = pendingPresetExport
                 pendingPresetExport = null
@@ -100,6 +147,14 @@ class MainActivity : Activity() {
                 importPresetDocument(document, fallback)
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_STUDIO_SELECTED, studioSelected)
+        outState.putBoolean(STATE_PENDING_ENABLE, pendingEnable)
+        pendingPresetExport?.let { outState.putString(STATE_PENDING_PRESET_EXPORT, it) }
+        pendingHistoryExport?.let { outState.putString(STATE_PENDING_HISTORY_EXPORT, it) }
+        super.onSaveInstanceState(outState)
     }
 
     override fun onPause() {
@@ -237,18 +292,58 @@ class MainActivity : Activity() {
 
         val quick = card(parent)
         quick.addView(sectionTitle("Quick activities"))
-        quick.addView(label("Timer and stopwatch run locally. Navigation and downloads use Android's public APIs; notification and system activities appear only when Android reports them.", 12f, 0xFF9BAFC2.toInt(), false).apply { setPadding(0, dp(3), 0, dp(12)) })
+        quick.addView(label("Timer and stopwatch run locally. Screen recording asks Android for fresh consent each time; navigation and downloads use public APIs.", 12f, 0xFF9BAFC2.toInt(), false).apply { setPadding(0, dp(3), 0, dp(12)) })
         val activityRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         activityRow.addView(secondaryButton("＋  Timer") { showTimerDialog() }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(5) })
         activityRow.addView(secondaryButton(if (StopwatchEngine.isRunning(this)) "Ⅱ  Stopwatch" else "◷  Stopwatch") {
             if (StopwatchEngine.isRunning(this)) StopwatchEngine.toggle(this) else StopwatchEngine.start(this)
             Toast.makeText(this, "Stopwatch updated", Toast.LENGTH_SHORT).show()
+            render()
         }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(5) })
         quick.addView(activityRow)
+        quick.addView(secondaryButton("▧  Share file(s) from device") { requestFileShare() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(7) })
         quick.addView(secondaryButton("⌖  Navigate to a destination") { showNavigationDialog() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(7) })
         quick.addView(secondaryButton("↓  Download from a URL") { showDownloadDialog() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(7) })
-        val resetButton = textButton("Reset stopwatch", 11f, 0xFF9EB1C3.toInt(), false) { StopwatchEngine.reset(this) }
+        val recordingButton = when {
+            ScreenRecordingService.isRecording -> "■  Stop screen recording"
+            ScreenRecordingService.isStarting -> "Starting screen recording…"
+            else -> "◉  Record this screen"
+        }
+        quick.addView(secondaryButton(recordingButton) {
+            when {
+                ScreenRecordingService.isRecording -> stopScreenRecording()
+                ScreenRecordingService.isStarting -> Unit
+                else -> showScreenRecordingRationale()
+            }
+        }.apply { isEnabled = !ScreenRecordingService.isStarting }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(7) })
+        val resetButton = textButton("Reset stopwatch", 11f, 0xFF9EB1C3.toInt(), false) {
+            StopwatchEngine.reset(this)
+            render()
+        }
         quick.addView(resetButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(35)).apply { topMargin = dp(4) })
+
+        val recordings = ScreenRecordingService.recordings(this)
+        val recordingsCard = card(parent)
+        recordingsCard.addView(sectionTitle("Screen recordings · ${recordings.size}"))
+        recordingsCard.addView(label("Saved in OG Island's app-specific Movies folder. Share or delete recordings here; Android removes them when the app is uninstalled.", 11f, 0xFF9BAFC2.toInt(), false).apply { setPadding(0, 0, 0, dp(8)) })
+        if (recordings.isEmpty()) {
+            recordingsCard.addView(label("No recordings yet. Choose Record this screen and approve Android's capture prompt.", 12f, 0xFF94A8BB.toInt(), false))
+        } else {
+            recordings.forEachIndexed { index, recording ->
+                val entry = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+                entry.addView(label(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(recording.modifiedAtMs)), 12f, Color.WHITE, true))
+                entry.addView(label("${recording.fileName} · ${formatBytes(recording.sizeBytes)}", 10f, 0xFF91A5B9.toInt(), false).apply { setPadding(0, dp(2), 0, dp(7)) })
+                val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                actions.addView(smallAction("Open") { ScreenRecordingService.open(this@MainActivity, recording.uri) }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { rightMargin = dp(4) })
+                actions.addView(smallAction("Share") { ScreenRecordingService.share(this@MainActivity, recording.uri) }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { leftMargin = dp(2); rightMargin = dp(2) })
+                actions.addView(smallAction("Delete") { confirmDeleteRecording(recording) }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { leftMargin = dp(4) })
+                entry.addView(actions)
+                recordingsCard.addView(entry)
+                if (index < recordings.lastIndex) {
+                    recordingsCard.addView(View(this).apply { setBackgroundColor(0xFF1B2B3D.toInt()) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
+                }
+            }
+        }
 
         val activityCard = card(parent)
         activityCard.addView(sectionTitle("What is active now"))
@@ -291,6 +386,9 @@ class MainActivity : Activity() {
                 render()
             }
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)))
+        if (historyCount > 0) {
+            historyCard.addView(secondaryButton("Export history JSON") { requestHistoryExport() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(40)).apply { topMargin = dp(6) })
+        }
         if (!historyEnabled && historyCount > 0) {
             historyCard.addView(textButton("View or clear saved history", 11f, 0xFF91A5B9.toInt(), false) {
                 showActivityHistory()
@@ -422,7 +520,7 @@ class MainActivity : Activity() {
 
         val privacy = card(parent)
         privacy.addView(sectionTitle("Privacy & limits"))
-        privacy.addView(label("Notification previews stay local. Replies and mark-as-read actions appear only when the source notification publishes a RemoteInput or matching action, and you confirm any reply before sending. Activity history is opt-in, stores titles only, and can be cleared here. Android does not expose private video metadata or unrestricted audio levels to an overlay.", 11f, 0xFF9BAFC2.toInt(), false))
+        privacy.addView(label("Notification previews stay local. Replies and mark-as-read actions appear only when the source notification publishes a RemoteInput or matching action; replies require your confirmation. Activity history is opt-in, titles-only and exportable. Screen recording requires Android's consent each session and captures no audio. Android does not expose private video metadata or unrestricted audio levels to an overlay.", 11f, 0xFF9BAFC2.toInt(), false))
     }
 
     private fun showCollapsePolicyDialog(config: IslandConfig, onSave: (IslandConfig) -> Unit) {
@@ -635,6 +733,59 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showScreenRecordingRationale() {
+        AlertDialog.Builder(this)
+            .setTitle("Record this screen?")
+            .setMessage("Android will show its screen-capture consent prompt. OG Island records video only (no microphone or audio) and saves it in this app's on-device recordings. When notifications are allowed, its ongoing notification includes Stop; Android also provides system stop controls. You can stop at any time.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ -> requestScreenCaptureConsent() }
+            .show()
+    }
+
+    private fun requestScreenCaptureConsent() {
+        ScreenRecordingService.markStarting()
+        try {
+            val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            startActivityForResult(manager.createScreenCaptureIntent(), REQUEST_SCREEN_CAPTURE)
+        } catch (_: Exception) {
+            ScreenRecordingService.cancelStart()
+            Toast.makeText(this, "Android screen capture is unavailable on this device", Toast.LENGTH_LONG).show()
+            render()
+        }
+    }
+
+    private fun startScreenRecordingService(resultCode: Int, resultData: Intent) {
+        val start = Intent(this, ScreenRecordingService::class.java)
+            .putExtra(ScreenRecordingService.EXTRA_RESULT_CODE, resultCode)
+            .putExtra(ScreenRecordingService.EXTRA_RESULT_DATA, resultData)
+        try {
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(start) else startService(start)
+            Toast.makeText(this, "Starting screen recording", Toast.LENGTH_SHORT).show()
+            window.decorView.postDelayed({
+                if (!isFinishing) {
+                    ScreenRecordingService.consumeLastError()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                    render()
+                }
+            }, 900L)
+        } catch (_: Exception) {
+            ScreenRecordingService.cancelStart()
+            Toast.makeText(this, "Android could not start the screen recorder", Toast.LENGTH_LONG).show()
+            render()
+        }
+    }
+
+    private fun stopScreenRecording() {
+        if (!ScreenRecordingService.stop(this)) {
+            Toast.makeText(this, "Could not stop screen recording", Toast.LENGTH_LONG).show()
+        }
+        window.decorView.postDelayed({
+            if (!isFinishing) {
+                ScreenRecordingService.consumeLastError()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
+                render()
+            }
+        }, 900L)
+    }
+
     private fun showTimerDialog() {
         val picker = NumberPicker(this).apply { minValue = 1; maxValue = 180; value = 5; wrapSelectorWheel = false }
         val labelInput = EditText(this).apply {
@@ -654,6 +805,7 @@ class MainActivity : Activity() {
             .setPositiveButton("Start") { _, _ ->
                 TimerEngine.start(this, picker.value * 60L, labelInput.text.toString().ifBlank { "Timer" })
                 Toast.makeText(this, "Timer started", Toast.LENGTH_SHORT).show()
+                render()
             }
             .show()
     }
@@ -686,6 +838,22 @@ class MainActivity : Activity() {
             }.show()
     }
 
+    private fun confirmDeleteRecording(recording: SavedScreenRecording) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete screen recording?")
+            .setMessage("${recording.fileName} will be removed from this device. This cannot be undone.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (ScreenRecordingService.delete(this, recording.fileName)) {
+                    Toast.makeText(this, "Recording deleted", Toast.LENGTH_SHORT).show()
+                    render()
+                } else {
+                    Toast.makeText(this, "Recording could not be deleted", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
+    }
+
     private fun confirmDeletePreset(name: String) {
         AlertDialog.Builder(this)
             .setTitle("Delete preset?")
@@ -701,6 +869,25 @@ class MainActivity : Activity() {
             }
             .show()
     }
+
+    private fun requestHistoryExport() {
+        pendingHistoryExport = ActivityHistoryStore.exportJson(this)
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "og-island-activity-history.json")
+        }
+        try {
+            startActivityForResult(intent, REQUEST_EXPORT_HISTORY)
+        } catch (_: Exception) {
+            pendingHistoryExport = null
+            Toast.makeText(this, "No file picker is available", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun writeDocument(uri: Uri, document: String): Boolean = runCatching {
+        contentResolver.openOutputStream(uri, "wt")?.use { it.write(document.toByteArray(Charsets.UTF_8)) } != null
+    }.getOrDefault(false)
 
     private fun requestPresetExport(name: String) {
         val document = settings.exportPreset(name)
@@ -719,6 +906,20 @@ class MainActivity : Activity() {
             startActivityForResult(intent, REQUEST_EXPORT_PRESET)
         } catch (_: Exception) {
             pendingPresetExport = null
+            Toast.makeText(this, "No file picker is available", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun requestFileShare() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivityForResult(intent, REQUEST_SHARE_FILES)
+        } catch (_: Exception) {
             Toast.makeText(this, "No file picker is available", Toast.LENGTH_LONG).show()
         }
     }
@@ -859,11 +1060,18 @@ class MainActivity : Activity() {
     }
 
     private fun requestNotificationAccess() {
-        try {
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-        } catch (_: Exception) {
-            Toast.makeText(this, "Open Android Settings to enable notification access", Toast.LENGTH_LONG).show()
-        }
+        AlertDialog.Builder(this)
+            .setTitle("Notification and media access")
+            .setMessage("If enabled in Android Settings, OG Island can read notification previews and active media-session metadata to show local activity pills. Replies are sent only after you confirm, and only through an action published by the source app. OG Island does not upload notification content. You can revoke access at any time.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Open Android settings") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Open Android Settings to enable notification access", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
     }
 
     private fun requestNotificationPostPermission() {
@@ -961,6 +1169,13 @@ class MainActivity : Activity() {
         if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
     }
 
+    private fun formatBytes(value: Long): String = when {
+        value >= 1_000_000_000L -> "%.1f GB".format(value / 1_000_000_000f)
+        value >= 1_000_000L -> "%.1f MB".format(value / 1_000_000f)
+        value >= 1_000L -> "%.0f KB".format(value / 1_000f)
+        else -> "$value B"
+    }
+
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
@@ -968,6 +1183,13 @@ class MainActivity : Activity() {
         private const val REQUEST_BLUETOOTH = 4102
         private const val REQUEST_EXPORT_PRESET = 4103
         private const val REQUEST_IMPORT_PRESET = 4104
+        private const val REQUEST_EXPORT_HISTORY = 4108
+        private const val REQUEST_SCREEN_CAPTURE = 4106
+        private const val REQUEST_SHARE_FILES = 4107
         private const val MAX_PRESET_DOCUMENT_BYTES = 256 * 1024
+        private const val STATE_STUDIO_SELECTED = "studio_selected"
+        private const val STATE_PENDING_ENABLE = "pending_enable"
+        private const val STATE_PENDING_PRESET_EXPORT = "pending_preset_export"
+        private const val STATE_PENDING_HISTORY_EXPORT = "pending_history_export"
     }
 }

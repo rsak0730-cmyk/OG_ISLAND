@@ -54,9 +54,11 @@ class BluetoothActivityMonitor(context: Context) {
     }
 
     fun stop() {
-        if (!registered) return
-        registered = false
-        runCatching { appContext.unregisterReceiver(receiver) }
+        if (registered) {
+            registered = false
+            runCatching { appContext.unregisterReceiver(receiver) }
+        }
+        ActivityCoordinator.remove("system:bluetooth")
     }
 
     @Suppress("DEPRECATION")
@@ -76,12 +78,16 @@ class BluetoothActivityMonitor(context: Context) {
                 return
             }
             val name = runCatching { device.name }.getOrNull()?.takeIf(String::isNotBlank) ?: "Connected device"
+            val battery = if (Build.VERSION.SDK_INT >= 33) {
+                runCatching { device.batteryLevel }.getOrNull()?.takeIf { it in 0..100 }
+            } else null
+            val detail = battery?.let { "Connected · $it% battery" } ?: "Connected"
             ActivityCoordinator.update(
                 IslandActivity(
                     id = "system:bluetooth",
                     kind = ActivityKind.BLUETOOTH,
                     title = name,
-                    detail = "Connected",
+                    detail = detail,
                     isOngoing = true,
                     updatedAtMs = System.currentTimeMillis(),
                 ),

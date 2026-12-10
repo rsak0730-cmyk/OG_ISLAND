@@ -32,9 +32,11 @@ class BatteryActivityMonitor(context: Context) {
     }
 
     fun stop() {
-        if (!registered) return
-        registered = false
-        runCatching { appContext.unregisterReceiver(receiver) }
+        if (registered) {
+            registered = false
+            runCatching { appContext.unregisterReceiver(receiver) }
+        }
+        ActivityCoordinator.remove("system:charging")
     }
 
     private fun publish(intent: Intent) {
@@ -43,12 +45,16 @@ class BatteryActivityMonitor(context: Context) {
         val percent = if (level >= 0) (level * 100 / scale).coerceIn(0, 100) else -1
         val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
         val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-        val charging = plugged != 0 || status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
-        if (!charging) {
+        val powerConnected = plugged != 0 || status == BatteryManager.BATTERY_STATUS_CHARGING
+        if (!powerConnected) {
             ActivityCoordinator.remove("system:charging")
             return
         }
-        val state = if (status == BatteryManager.BATTERY_STATUS_FULL) "Full" else "Charging"
+        val state = when {
+            status == BatteryManager.BATTERY_STATUS_FULL && plugged != 0 -> "Full"
+            status == BatteryManager.BATTERY_STATUS_CHARGING -> "Charging"
+            else -> "Connected to power"
+        }
         val details = buildString {
             if (percent >= 0) append("$percent% · ")
             append(state)

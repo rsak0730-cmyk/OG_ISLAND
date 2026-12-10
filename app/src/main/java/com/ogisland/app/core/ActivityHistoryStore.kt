@@ -80,6 +80,25 @@ object ActivityHistoryStore {
         }
     }.getOrDefault(emptyList())
 
+    /** Portable, versioned export contains the same bounded title/type/timestamp data stored locally. */
+    fun exportJson(context: Context): String {
+        val items = JSONArray()
+        entries(context).forEach { entry ->
+            items.put(
+                JSONObject()
+                    .put("time", entry.timestampMs)
+                    .put("event", entry.event)
+                    .put("kind", entry.kind)
+                    .put("title", entry.title),
+            )
+        }
+        return JSONObject()
+            .put("format", "og-island-activity-history")
+            .put("version", 1)
+            .put("entries", items)
+            .toString(2)
+    }
+
     fun clear(context: Context) {
         prefs(context).edit().remove(KEY_ENTRIES).apply()
     }

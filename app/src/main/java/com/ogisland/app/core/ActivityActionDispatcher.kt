@@ -7,6 +7,7 @@ import android.provider.Settings
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.IslandActivity
 import com.ogisland.app.service.IslandNotificationListenerService
+import com.ogisland.app.service.ScreenRecordingService
 import com.ogisland.app.ui.NotificationReplyActivity
 import com.ogisland.app.service.NotificationAction
 
@@ -96,8 +97,23 @@ object ActivityActionDispatcher {
                 Action.NAMED_ACTION -> notificationAction(activity, NotificationAction.NAMED(namedAction.orEmpty()))
                 else -> false
             }
+            ActivityKind.SCREEN_RECORDING -> if (activity.id == "local:screen_recording") {
+                when (action) {
+                    Action.OPEN -> activity.recordingUri?.let { ScreenRecordingService.open(context, it) } ?: false
+                    Action.CANCEL, Action.DISMISS -> if (activity.isOngoing) ScreenRecordingService.stop(context) else {
+                        ScreenRecordingService.dismissLast(context)
+                        true
+                    }
+                    else -> false
+                }
+            } else when (action) {
+                Action.OPEN -> if (activity.notificationKey != null) notificationAction(activity, NotificationAction.OPEN) else openPackage(context, activity.sourcePackage)
+                Action.DISMISS, Action.CANCEL -> notificationAction(activity, NotificationAction.DISMISS)
+                Action.NAMED_ACTION -> notificationAction(activity, NotificationAction.NAMED(namedAction.orEmpty()))
+                else -> false
+            }
             ActivityKind.ALERT, ActivityKind.NAVIGATION, ActivityKind.FILE_TRANSFER,
-            ActivityKind.SCREEN_RECORDING, ActivityKind.NOTIFICATION -> when (action) {
+            ActivityKind.NOTIFICATION -> when (action) {
                 Action.OPEN -> if (activity.notificationKey != null) notificationAction(activity, NotificationAction.OPEN) else openPackage(context, activity.sourcePackage)
                 Action.DISMISS, Action.CANCEL -> notificationAction(activity, NotificationAction.DISMISS)
                 Action.NAMED_ACTION -> notificationAction(activity, NotificationAction.NAMED(namedAction.orEmpty()))

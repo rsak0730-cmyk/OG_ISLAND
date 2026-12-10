@@ -10,6 +10,7 @@ import android.os.Looper
 import android.webkit.URLUtil
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.IslandActivity
+import java.util.UUID
 
 /**
  * Tracks only downloads explicitly started by the user through OG Island. Android's public
@@ -37,17 +38,23 @@ class DownloadManagerActivityMonitor(context: Context) {
     fun stop() {
         started = false
         handler.removeCallbacks(poll)
+        ActivityCoordinator.removeWhere { it.downloadId != null }
     }
 
     companion object {
         private const val PREFS = "og_island_downloads"
         private const val KEY_TRACKED_IDS = "tracked_ids"
+        private const val DOWNLOAD_TITLE_PREFIX = "OG Island · "
+        private const val OWNED_DESCRIPTION = "Downloaded by OG Island"
         private const val POLL_INTERVAL_MS = 1_500L
         private val lock = Any()
 
         fun isHttpsUrl(value: String): Boolean = runCatching {
-            val uri = Uri.parse(value.trim())
-            uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()
+            val uri = java.net.URI(value.trim())
+            uri.scheme.equals("https", ignoreCase = true) &&
+                !uri.host.isNullOrBlank() &&
+                uri.rawUserInfo == null &&
+                (uri.port == -1 || uri.port in 1..65_535)
         }.getOrDefault(false)
 
         /** Returns the platform download ID, or null for invalid URLs or a failed enqueue. */
@@ -61,15 +68,16 @@ class DownloadManagerActivityMonitor(context: Context) {
                     .trim('.', ' ')
                     .take(100)
                     .ifBlank { "download.bin" }
+                val uniqueSuffix = "${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}"
                 val extensionAt = displayName.lastIndexOf('.').takeIf { it > 0 && it < displayName.lastIndex }
                 val fileName = if (extensionAt == null) {
-                    "$displayName-${System.currentTimeMillis()}"
+                    "$displayName-$uniqueSuffix"
                 } else {
-                    "${displayName.substring(0, extensionAt)}-${System.currentTimeMillis()}${displayName.substring(extensionAt)}"
+                    "${displayName.substring(0, extensionAt)}-$uniqueSuffix${displayName.substring(extensionAt)}"
                 }
                 val request = DownloadManager.Request(Uri.parse(url))
-                    .setTitle(displayName)
-                    .setDescription("Downloaded by OG Island")
+                    .setTitle("$DOWNLOAD_TITLE_PREFIX$displayName")
+                    .setDescription(OWNED_DESCRIPTION)
                     .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                     .setDestinationInExternalFilesDir(app, Environment.DIRECTORY_DOWNLOADS, fileName)
                 val id = manager(app).enqueue(request)
@@ -83,9 +91,10 @@ class DownloadManagerActivityMonitor(context: Context) {
         fun isOwnDownloadNotification(context: Context, packageName: String, title: String, text: String): Boolean {
             if (packageName != "com.android.providers.downloads" && packageName != "com.android.providers.downloads.ui") return false
             val content = "$title $text"
-            if (content.contains("Downloaded by OG Island", ignoreCase = true)) return true
             val visibleTitle = title.trim()
-            if (visibleTitle.isBlank()) return false
+            val hasOwnedMarker = visibleTitle.startsWith(DOWNLOAD_TITLE_PREFIX, ignoreCase = true) ||
+                content.contains(OWNED_DESCRIPTION, ignoreCase = true)
+            if (!hasOwnedMarker || visibleTitle.isBlank()) return false
             val app = context.applicationContext
             val downloadManager = runCatching { manager(app) }.getOrNull() ?: return false
             return trackedIds(app).any { id ->
@@ -108,7 +117,8 @@ class DownloadManagerActivityMonitor(context: Context) {
                         ActivityCoordinator.remove(activityId(id))
                         return@use
                     }
-                    val title = it.getColumnString(DownloadManager.COLUMN_TITLE).ifBlank { "Download $id" }
+                    val rawTitle = it.getColumnString(DownloadManager.COLUMN_TITLE)
+                    val title = rawTitle.removePrefix(DOWNLOAD_TITLE_PREFIX).ifBlank { "Download $id" }
                     val status = it.getColumnInt(DownloadManager.COLUMN_STATUS)
                     val reason = it.getColumnInt(DownloadManager.COLUMN_REASON)
                     val downloaded = it.getColumnLong(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR).coerceAtLeast(0L)

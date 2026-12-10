@@ -24,6 +24,7 @@ def main() -> int:
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
+        "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
         "android.permission.POST_NOTIFICATIONS",
         "android.permission.BLUETOOTH_CONNECT",
     ):
@@ -31,11 +32,20 @@ def main() -> int:
 
     services = {node.attrib.get(ANDROID + "name"): node for node in app.findall("service")}
     overlay = services.get(".service.IslandOverlayService")
+    recorder = services.get(".service.ScreenRecordingService")
     listener = services.get(".service.IslandNotificationListenerService")
     require(overlay is not None and overlay.attrib.get(ANDROID + "exported") == "false", "Overlay service declaration/export state is invalid")
     require(overlay.attrib.get(ANDROID + "foregroundServiceType") == "specialUse", "Overlay service must declare specialUse FGS")
+    require(recorder is not None and recorder.attrib.get(ANDROID + "exported") == "false", "Screen recording service must be private")
+    require(recorder.attrib.get(ANDROID + "foregroundServiceType") == "mediaProjection", "Screen recorder must declare mediaProjection FGS")
     require(listener is not None and listener.attrib.get(ANDROID + "exported") == "true", "Notification listener must be system-bindable")
     require(listener.attrib.get(ANDROID + "permission") == "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE", "Notification listener binding permission is missing")
+
+    providers = {node.attrib.get(ANDROID + "name"): node for node in app.findall("provider")}
+    recording_provider = providers.get(".service.ScreenRecordingFileProvider")
+    require(recording_provider is not None and recording_provider.attrib.get(ANDROID + "exported") == "false", "Recording provider must not be exported")
+    require(recording_provider.attrib.get(ANDROID + "grantUriPermissions") == "true", "Recording provider must grant content URIs explicitly")
+    require(recording_provider.attrib.get(ANDROID + "authorities") == "${applicationId}.recordings", "Recording provider authority must follow the installed application ID")
 
     gradle = (ROOT / "app/build.gradle.kts").read_text()
     for text in ('compileSdk = 35', 'minSdk = 26', 'targetSdk = 35', 'versionName = "1.0.0"'):
@@ -47,6 +57,8 @@ def main() -> int:
         "IslandCanvasView.kt": "IslandCanvasView",
         "IslandOverlayService.kt": "class IslandOverlayService",
         "IslandNotificationListenerService.kt": "class IslandNotificationListenerService",
+        "ScreenRecordingService.kt": "class ScreenRecordingService",
+        "ScreenRecordingFileProvider.kt": "class ScreenRecordingFileProvider",
         "ActivityCoordinator.kt": "object ActivityCoordinator",
         "MediaSessionMonitor.kt": "class MediaSessionMonitor",
         "TimerEngine.kt": "object TimerEngine",

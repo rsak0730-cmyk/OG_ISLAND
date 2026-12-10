@@ -128,7 +128,8 @@ class IslandNotificationListenerService : NotificationListenerService() {
             ?.toString()
             .orEmpty()
             .trim()
-        if (DownloadManagerActivityMonitor.isOwnDownloadNotification(this, packageName, title, text)) {
+        if (DownloadManagerActivityMonitor.isOwnDownloadNotification(this, packageName, title, text) ||
+            (packageName == this.packageName && ScreenRecordingService.isRecordingNotificationId(sbn.id))) {
             ActivityCoordinator.remove(notificationActivityId(sbn.key))
             return
         }

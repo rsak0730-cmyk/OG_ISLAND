@@ -38,6 +38,7 @@ import com.ogisland.app.core.IslandSettings
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.ActivityPresentation
 import com.ogisland.app.model.IslandActivity
+import com.ogisland.app.model.NotificationActionLabels
 import com.ogisland.app.model.PixelStyle
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -742,6 +743,16 @@ class IslandCanvasView @JvmOverloads constructor(
     }
 
     private fun notificationActions(item: IslandActivity): List<ActionSpec> {
+        if (item.kind == ActivityKind.SCREEN_RECORDING && item.id == "local:screen_recording") {
+            return buildList {
+                if (item.isOngoing) {
+                    add(ActionSpec("Stop", ActivityActionDispatcher.Action.CANCEL))
+                } else {
+                    if (item.recordingUri != null) add(ActionSpec("Open", ActivityActionDispatcher.Action.OPEN))
+                    add(ActionSpec("Dismiss", ActivityActionDispatcher.Action.DISMISS))
+                }
+            }
+        }
         if (item.kind == ActivityKind.DOWNLOAD && item.downloadId != null) {
             return buildList {
                 if (item.isOngoing) {
@@ -757,9 +768,7 @@ class IslandCanvasView @JvmOverloads constructor(
             result += ActionSpec(input.title.take(12), ActivityActionDispatcher.Action.REPLY, remoteInputActionIndex = input.actionIndex)
         }
         if (item.hasContentIntent && result.size < 3) result += ActionSpec("Open", ActivityActionDispatcher.Action.OPEN)
-        val markRead = item.actionLabels.firstOrNull { label ->
-            label.contains("read", true) || label.contains("seen", true) || label.contains("mark", true)
-        }
+        val markRead = item.actionLabels.firstOrNull { NotificationActionLabels.isMarkRead(it) }
         if (markRead != null && result.size < 3) {
             result += ActionSpec(markRead.take(12), ActivityActionDispatcher.Action.NAMED_ACTION, namedAction = markRead)
         }
@@ -971,7 +980,7 @@ class IslandCanvasView @JvmOverloads constructor(
     }
 
     private fun hasPersistentPriorityActivity(): Boolean = activities.any {
-        it.isPersistent && (it.kind == ActivityKind.CALL || it.kind == ActivityKind.NAVIGATION)
+        it.isPersistent && (it.kind == ActivityKind.CALL || it.kind == ActivityKind.NAVIGATION || it.kind == ActivityKind.SCREEN_RECORDING)
     }
 
     private fun phase(): Float = (SystemClock.uptimeMillis() / 1_000f * config.animationSpeed) % 1f
@@ -1118,7 +1127,9 @@ class IslandCanvasView @JvmOverloads constructor(
 
     private val longPressRunnable = Runnable {
         longPressHandled = true
-        performGesture(config.longPressGesture)
+        val target = downMiniId?.let { id -> displayActivities().firstOrNull { it.id == id } } ?: mainItem()
+        if (downMiniId != null && target != null) selectActivity(target)
+        performGesture(config.longPressGesture, target = target)
     }
 
     private fun scheduleTap(itemId: String?, mini: Boolean) {

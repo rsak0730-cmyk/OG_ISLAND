@@ -16,12 +16,13 @@ object StopwatchEngine {
     private const val KEY_LAPS = "stopwatch_laps"
     private val handler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
-    private var ticking = false
     private val tick = object : Runnable {
         override fun run() {
             val context = appContext ?: return
             publish(context)
-            if (prefs(context).getBoolean(KEY_RUNNING, false)) handler.postDelayed(this, 1_000L) else ticking = false
+            if (prefs(context).getBoolean(KEY_RUNNING, false)) {
+                handler.postDelayed(this, 1_000L)
+            }
         }
     }
 
@@ -50,7 +51,6 @@ object StopwatchEngine {
             val elapsed = store.getLong(KEY_ELAPSED, 0L) + (now - store.getLong(KEY_START, now)).coerceAtLeast(0L)
             store.edit().putLong(KEY_ELAPSED, elapsed).putBoolean(KEY_RUNNING, false).apply()
             handler.removeCallbacks(tick)
-            ticking = false
             publish(app)
         } else {
             store.edit().putLong(KEY_START, now).putBoolean(KEY_RUNNING, true).apply()
@@ -69,7 +69,6 @@ object StopwatchEngine {
     fun reset(context: Context) {
         val app = context.applicationContext
         handler.removeCallbacks(tick)
-        ticking = false
         prefs(app).edit().putLong(KEY_START, 0L).putLong(KEY_ELAPSED, 0L).putInt(KEY_LAPS, 0).putBoolean(KEY_RUNNING, false).apply()
         ActivityCoordinator.remove("local:stopwatch")
     }
@@ -77,10 +76,13 @@ object StopwatchEngine {
     fun isRunning(context: Context): Boolean = prefs(context).getBoolean(KEY_RUNNING, false)
 
     private fun schedule(context: Context) {
-        appContext = context.applicationContext
+        val app = context.applicationContext
+        appContext = app
         handler.removeCallbacks(tick)
-        ticking = true
-        handler.post(tick)
+        publish(app)
+        if (prefs(app).getBoolean(KEY_RUNNING, false)) {
+            handler.postDelayed(tick, 1_000L)
+        }
     }
 
     private fun publish(context: Context) {

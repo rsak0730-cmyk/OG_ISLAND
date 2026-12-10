@@ -9,8 +9,18 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.IslandActivity
+
+internal object PlaybackPositionEstimator {
+    fun estimate(positionMs: Long, updateTimeMs: Long, nowElapsedMs: Long, speed: Float, advancing: Boolean): Long? {
+        if (positionMs < 0L) return null
+        if (!advancing || updateTimeMs <= 0L || !speed.isFinite() || speed <= 0f) return positionMs
+        val elapsed = (nowElapsedMs - updateTimeMs).coerceAtLeast(0L)
+        return (positionMs.toDouble() + elapsed.toDouble() * speed).toLong().coerceAtLeast(0L)
+    }
+}
 
 /** Uses only user-authorized active MediaSessions; it never captures or analyses audio. */
 class MediaSessionMonitor(
@@ -18,6 +28,7 @@ class MediaSessionMonitor(
     private val listenerComponent: ComponentName,
 ) {
     companion object {
+        private const val POSITION_REFRESH_MS = 1_000L
         @Volatile private var activeMonitor: MediaSessionMonitor? = null
 
         fun dispatch(activityId: String, command: MediaCommand, positionMs: Long? = null): Boolean =
@@ -30,6 +41,13 @@ class MediaSessionMonitor(
     private val controllers = LinkedHashMap<String, MediaController>()
     private val callbacks = LinkedHashMap<String, MediaController.Callback>()
     private var listening = false
+    private val positionTicker = object : Runnable {
+        override fun run() {
+            if (!listening) return
+            controllers.values.toList().forEach(::refreshPlaybackPosition)
+            mainHandler.postDelayed(this, POSITION_REFRESH_MS)
+        }
+    }
 
     private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { sessions ->
         refresh(sessions.orEmpty())
@@ -42,6 +60,8 @@ class MediaSessionMonitor(
         runCatching {
             manager.addOnActiveSessionsChangedListener(sessionListener, listenerComponent, mainHandler)
             refresh(manager.getActiveSessions(listenerComponent))
+            mainHandler.removeCallbacks(positionTicker)
+            mainHandler.postDelayed(positionTicker, POSITION_REFRESH_MS)
         }.onFailure {
             // Notification access can be revoked while the process is alive.
             stop()
@@ -51,6 +71,7 @@ class MediaSessionMonitor(
     fun stop() {
         if (!listening) return
         listening = false
+        mainHandler.removeCallbacks(positionTicker)
         runCatching { manager.removeOnActiveSessionsChangedListener(sessionListener) }
         callbacks.forEach { (key, callback) -> controllers[key]?.unregisterCallback(callback) }
         callbacks.clear()
@@ -105,7 +126,15 @@ class MediaSessionMonitor(
             metadata.getString(MediaMetadata.METADATA_KEY_ALBUM)?.takeIf(String::isNotBlank),
         ).joinToString(" · ")
         val duration = metadata.getLong(MediaMetadata.METADATA_KEY_DURATION).takeIf { it > 0L }
-        val position = state?.position?.takeIf { it >= 0L }
+        val position = state?.let { playback ->
+            PlaybackPositionEstimator.estimate(
+                positionMs = playback.position,
+                updateTimeMs = playback.lastPositionUpdateTime,
+                nowElapsedMs = SystemClock.elapsedRealtime(),
+                speed = playback.playbackSpeed,
+                advancing = stateCode == PlaybackState.STATE_PLAYING,
+            )?.let { estimate -> duration?.let { estimate.coerceAtMost(it) } ?: estimate }
+        }
         val progress = if (duration != null && position != null) (position.toFloat() / duration).coerceIn(0f, 1f) else null
         val artwork = metadata.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: metadata.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
@@ -126,6 +155,30 @@ class MediaSessionMonitor(
                 isPlaying = playing,
                 mediaActions = state?.actions ?: 0L,
                 isOngoing = playing,
+                updatedAtMs = System.currentTimeMillis(),
+            ),
+        )
+    }
+
+    private fun refreshPlaybackPosition(controller: MediaController) {
+        val state = controller.playbackState ?: return
+        if (state.state != PlaybackState.STATE_PLAYING) return
+        val id = activityId(controller)
+        val current = ActivityCoordinator.snapshot().firstOrNull { it.id == id } ?: return
+        val duration = current.durationMs ?: return
+        val position = PlaybackPositionEstimator.estimate(
+            positionMs = state.position,
+            updateTimeMs = state.lastPositionUpdateTime,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            speed = state.playbackSpeed,
+            advancing = true,
+        )?.coerceAtMost(duration) ?: return
+        val progress = (position.toFloat() / duration).coerceIn(0f, 1f)
+        if (position == current.positionMs && progress == current.progress) return
+        ActivityCoordinator.update(
+            current.copy(
+                positionMs = position,
+                progress = progress,
                 updatedAtMs = System.currentTimeMillis(),
             ),
         )

@@ -90,6 +90,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
         createNotificationChannel()
         startAsForeground()
         IslandCoordinatorSetup.apply(this)
+        ScreenRecordingService.publishLast(this)
         ActivityCoordinator.observe(observer)
         TimerEngine.resume(this)
         StopwatchEngine.resume(this)

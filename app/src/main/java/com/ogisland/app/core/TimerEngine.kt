@@ -15,7 +15,7 @@ import com.ogisland.app.model.IslandActivity
 import com.ogisland.app.ui.MainActivity
 import java.util.concurrent.TimeUnit
 
-/** A single persisted timer driven from monotonic app ticks while the island service is alive. */
+/** A single persisted timer with a wall-clock deadline and periodic activity updates. */
 object TimerEngine {
     private const val PREFS = "og_island_runtime"
     private const val KEY_END = "timer_end_wall"
@@ -28,12 +28,13 @@ object TimerEngine {
     private const val TIMER_NOTIFICATION_ID = 4311
     private val handler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
-    private var ticking = false
     private val tick = object : Runnable {
         override fun run() {
             val context = appContext ?: return
             publish(context)
-            if (isActive(context)) handler.postDelayed(this, 1_000L) else ticking = false
+            if (isActive(context) && !prefs(context).getBoolean(KEY_PAUSED, false)) {
+                handler.postDelayed(this, 1_000L)
+            }
         }
     }
 
@@ -113,20 +114,17 @@ object TimerEngine {
     fun isActive(context: Context): Boolean = prefs(context).contains(KEY_END)
 
     private fun schedule(context: Context) {
-        appContext = context.applicationContext
-        if (!ticking) {
-            ticking = true
-            handler.removeCallbacks(tick)
-            handler.post(tick)
-        } else {
-            handler.removeCallbacks(tick)
-            handler.post(tick)
+        val app = context.applicationContext
+        appContext = app
+        handler.removeCallbacks(tick)
+        publish(app)
+        if (isActive(app) && !prefs(app).getBoolean(KEY_PAUSED, false)) {
+            handler.postDelayed(tick, 1_000L)
         }
     }
 
     private fun stopTick() {
         handler.removeCallbacks(tick)
-        ticking = false
     }
 
     private fun publish(context: Context) {

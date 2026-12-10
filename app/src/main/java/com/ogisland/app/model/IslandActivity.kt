@@ -1,6 +1,7 @@
 package com.ogisland.app.model
 
 import android.graphics.drawable.Drawable
+import android.net.Uri
 
 /** One real, currently observable activity. No synthetic activity state is published. */
 enum class ActivityKind(
@@ -57,6 +58,7 @@ data class IslandActivity(
     val positionMs: Long? = null,
     val durationMs: Long? = null,
     val downloadId: Long? = null,
+    val recordingUri: Uri? = null,
     val isPlaying: Boolean = false,
     val mediaActions: Long = 0L,
     val isPersistent: Boolean = false,

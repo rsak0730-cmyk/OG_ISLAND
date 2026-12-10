@@ -12,26 +12,28 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 | 6 | Expand/collapse animation under repeated taps | No clipping, stale height, extra overlay or broken corner morph |
 | 7 | Start/stop music with notification access | MediaSession title/artwork/play state appears; play/pause/previous/next/seek route to controller |
 | 8 | Post notification while music is playing | Notification becomes an independent mini pill; music stays in the coordinator and returns by selection |
-| 9 | Post notifications with a `RemoteInput` reply and “Mark as read” action | Reply button opens the prompt/suggestions; no reply is sent until confirmed; mark-as-read dispatches only the source-published action |
+| 9 | Post notifications with a `RemoteInput` reply, “Mark as read,” and unrelated “Mark as unread” actions | Reply waits for confirmation; only explicit read/seen actions are labeled as such, while unread and unrelated source actions are not misidentified |
 | 10 | Post a grouped conversation with several children | Children collapse into one pill with a group label/count; removing one child updates the count; group summary is not duplicated |
 | 11 | Run timer with music and notification | Three independent activity entries; timer controls work and priority does not replace stored entries |
 | 12 | Pause/resume/add/reset/cancel timer; rotate/restart process | State and remaining duration behave as documented; timer completion behavior is recorded |
 | 13 | Stopwatch start/pause/lap/reset with another activity | Running state, time and lap count update independently |
-| 14 | Connect/disconnect Bluetooth after granting access | Connected profile appears/disappears; no nearby scan and permission denial is graceful |
+| 14 | Connect/disconnect Bluetooth after granting access | Connected profile appears/disappears; battery percentage appears only when Android exposes it; no nearby scan and permission denial is graceful |
 | 15 | Start/stop charging | Battery percent and charging state appear only while plugged/charging |
-| 16 | Drop text, one file, and multiple supported items | Text opens a destination chooser with copy/share routes; files offer open/share routes only when Android grants temporary URI access, otherwise an explanatory failure is shown |
+| 16 | Use “Share file(s) from device” to select one and multiple documents, then drag text/files onto the overlay | Picker selection opens Android Sharesheet with read access; text drag offers copy/share; URI drag succeeds only with a valid Android grant and otherwise fails with an explanation |
 | 17 | Reorder mini pills / exceed visible capacity | Same-priority reorder works; overflow selection remains possible; no overlap outside screen |
 | 18 | Switch all themes, border/glass finishes and animation-quality choices | Each finish renders distinctly; local setting persists and frame pacing changes without controls disappearing |
 | 19 | Change each gesture mapping in Studio | Tap, double tap, long press, horizontal and vertical swipe use the selected action; preset save/load preserves those choices |
-| 20 | Enable activity history; start/update/end activities; disable and clear it | Only opt-in titles/event types and timestamps are stored locally; message bodies are never recorded; disable/clear removes future/history entries as expected |
+| 20 | Enable activity history; start/update/end activities; export, disable and clear it | Only opt-in titles/event types and timestamps are stored locally; message bodies are never recorded; exported JSON contains the same bounded fields and disable/clear behaves as expected |
 | 21 | Set a global auto-collapse delay and per-kind overrides; expand notification, media, timer and download activities | Each type uses its override or inherits the global value; 0 disables collapse, values clamp to 0–600 seconds, interaction restarts the delay; calls/navigation stay persistent |
 | 22 | Save, load, export, import, replace and delete a preset in Studio | Settings round-trip through a versioned JSON document; imported values are bounded; delete removes only the chosen local preset; canceling the document picker leaves data unchanged |
 | 23 | Enter a destination and choose Open navigation | Google Maps opens the requested destination when installed; otherwise Android shows a geo chooser; turn-by-turn details appear only if Maps publishes a notification |
 | 24 | Enter a controlled HTTPS file URL; inspect progress, cancel, finish, open and dismiss | Android DownloadManager handles the request; the dedicated pill tracks the OG Island-enqueued ID and does not duplicate a matching system download notification while tracked; active cancellation stops the job; opening works for a completed file; dismissing a completed pill leaves the file intact |
 | 25 | Try blank, malformed, `file:`, `http:` and other unsupported-protocol download URLs | No request is enqueued; the UI explains that HTTPS is required |
-| 26 | Start and stop Android's screen recorder with notification access enabled | A screen-recording pill appears only if Android/source software publishes an observable notification; OG Island does not initiate capture or request MediaProjection |
-| 27 | Lock/unlock, screen off/on, process recreation, display rotation | Expensive frames pause on screen off; window reattaches and cutout alignment is recalculated; tracked DownloadManager IDs restore while the island service runs |
-| 28 | Run continuously for 60 minutes with repeated notification/media changes | No crash, duplicate listener/window, leak, battery runaway or stale notification entry |
+| 26 | Start screen recording, approve Android's prompt, stop from the island and from the notification/system controls | Video-only capture runs in a foreground service; Stop ends it cleanly; a playable file appears in Overview without microphone audio |
+| 27 | Deny screen-capture consent, then retry; open/share/delete a saved file | Denial starts no capture and preserves prior files; saved MP4 opens in a compatible app, shares through Android's chooser and is removed only after delete confirmation |
+| 28 | Attempt capture of secure/app-protected content and rotate the display while recording | Protected content may be blank/unavailable; rotation must not crash the service; unsupported configurations fail gracefully and do not leave a broken partial file |
+| 29 | Lock/unlock, screen off/on, process recreation, display rotation; reopen Overview with a running timer and stopwatch | Expensive frames pause on screen off; window reattaches and recalibrates; tracked downloads restore with the overlay; timer deadline and stopwatch elapsed state republish after app/service recreation |
+| 30 | Run continuously for 60 minutes with repeated notification/media changes | No crash, duplicate listener/window, leak, battery runaway or stale notification entry |
 
 ## Automated checks available in repository
 
