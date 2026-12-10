@@ -39,6 +39,6 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 
 - `python3 tools/verify_project.py` parses Android XML and checks essential module, service and permission declarations. It is a structural check only.
 - `./gradlew :app:testDebugUnitTest` includes catalog, priority, notification-group presentation, glass-finish and gesture-default tests.
-- The GitHub Actions `Android APK` workflow runs those unit tests and `:app:assembleDebug`, then uploads the debug APK.
+- The GitHub Actions `Android APK` workflow runs those unit tests, `:app:lintDebug` and `:app:assembleDebug`, then uploads the debug APK.
 
-Neither the build nor unit tests replace Android lint, emulator tests or physical-device validation. Cross-app URI drag permission depends on the source app, target window type and Android version.
+Build, unit-test and lint success do not replace emulator tests or physical-device validation. Cross-app URI drag permission depends on the source app, target window type and Android version.

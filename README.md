@@ -57,7 +57,7 @@ See [implementation status](docs/IMPLEMENTATION_STATUS.md), [privacy and permiss
 4. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The debug build uses application ID `com.ogisland.app.debug`.
 5. Install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
 
-An earlier GitHub Actions run [48568672275](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48568672275) passed `:app:testDebugUnitTest` and `:app:assembleDebug` for baseline commit `d3258176c9e4ec39a9f1074433a241d22a269e07`; it predates the current follow-up work and does not verify these changes. The workflow on this branch reruns the tests/build and uploads **OG-Island-debug-APK** as a ZIP bundle; extract `app-debug.apk` before installing.
+An earlier GitHub Actions run [48568672275](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48568672275) passed tests and the debug build for baseline commit `d3258176c9e4ec39a9f1074433a241d22a269e07`; it predates the current follow-up work and does not verify these changes. The workflow on this branch runs the structural check, unit tests, Android lint and debug build, then uploads **OG-Island-debug-APK** as a ZIP bundle; extract `app-debug.apk` before installing.
 
 ## First-run setup
 

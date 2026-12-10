@@ -45,6 +45,6 @@ OG Island is a native Android debug implementation, not a signed release or a cl
 
 ## Build and verification
 
-The earlier GitHub Actions [run 48568672275](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48568672275) passed `:app:testDebugUnitTest` and `:app:assembleDebug` for baseline commit `d3258176c9e4ec39a9f1074433a241d22a269e07`, but predates the current follow-up edits and does not verify them. The branch workflow reruns the structural check, unit tests and debug build; those checks still do not replace lint, emulator testing or physical-device validation.
+The earlier GitHub Actions [run 48568672275](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48568672275) passed tests and the debug build for baseline commit `d3258176c9e4ec39a9f1074433a241d22a269e07`, but predates the current follow-up edits and does not verify them. The branch workflow runs the structural check, unit tests, Android lint and debug build; none replace emulator testing or physical-device validation.
 
 `python3 tools/verify_project.py` is a structural XML/project check only. It does not run lint or verify device behavior. See the [manual test plan](MANUAL_TEST_PLAN.md) for device scenarios and the [privacy document](PRIVACY_AND_PERMISSIONS.md) for local data handling.

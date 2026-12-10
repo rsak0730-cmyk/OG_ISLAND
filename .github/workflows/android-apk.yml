@@ -30,11 +30,11 @@ jobs:
       - name: Verify project structure
         run: python3 tools/verify_project.py
 
-      - name: Run unit tests and build APK
+      - name: Run unit tests, lint and build APK
         shell: bash
         run: |
           set +e
-          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:assembleDebug 2>&1 | tee gradle-build.log
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug 2>&1 | tee gradle-build.log
           result=${PIPESTATUS[0]}
           set -e
           if [ "$result" -ne 0 ]; then
