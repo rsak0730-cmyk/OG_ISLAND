@@ -35,7 +35,7 @@ jobs:
           result=${PIPESTATUS[0]}
           set -e
           if [ "$result" -ne 0 ]; then
-            tail -n 100 gradle-build.log | python3 -c 'import sys; message = sys.stdin.read().replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"); print(f"::error title=Gradle output tail::{message}")'
+            python3 -c 'import pathlib, re; lines=pathlib.Path("gradle-build.log").read_text(errors="replace").splitlines(); matched=[line for line in lines if re.search(r"(^[ew]: |error:|Compilation error|^> Task .*FAILED|^FAILURE:)", line)]; details=matched[-60:] if matched else lines[-40:]; message=" | ".join(details).replace("%", "%25").replace("\r", "%0D"); print(f"::error title=Build diagnostics::{message}")'
             exit "$result"
           fi
 
