@@ -184,7 +184,7 @@ class IslandCanvasView @JvmOverloads constructor(
         val mainHeight = if (expandedNow) expandedPanelHeightPx() else compactPillHeightPx().toFloat()
         val miniCount = if (config.miniPillsEnabled) miniItems().size else 0
         val rows = if (miniCount == 0) 0 else if (expandedNow) ceil(miniCount.coerceAtMost(6) / 3f).toInt() else 1
-        val miniHeight = if (rows > 0) dp(rows * MINI_HEIGHT_DP + (rows - 1) * MINI_ROW_GAP_DP + MINI_TOP_GAP_DP) else 0
+        val miniHeight = if (rows > 0) dp(rows * MINI_HEIGHT_DP + (rows - 1) * MINI_ROW_GAP_DP + MINI_TOP_GAP_DP) else 0f
         return ceil(pillTopInsetPx() + mainHeight + miniHeight + dp(BOTTOM_SPACE_DP)).toInt().coerceAtLeast(dp(48f).toInt())
     }
 

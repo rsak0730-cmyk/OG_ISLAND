@@ -42,7 +42,7 @@ object PixelMatrixEngine {
                     PixelStyle.EQUALIZER -> equalizer(column, row, rows, t)
                     PixelStyle.EXPLOSION -> explosion(column, row, t)
                     PixelStyle.RIPPLE -> ripple(column, row, t)
-                    PixelStyle.WATERFALL -> waterfall(column, row, t)
+                    PixelStyle.WATERFALL -> waterfall(column, row, rows, t)
                     PixelStyle.ORBIT -> orbit(column, row, t)
                     PixelStyle.SCANNER -> scanner(column, row, columns, t)
                     PixelStyle.SHIMMER -> shimmer(column, row, t)
@@ -81,7 +81,7 @@ object PixelMatrixEngine {
         return (0.5f + 0.5f * sin(distance * 1.7f - time * 1.8f)).coerceIn(0f, 1f)
     }
 
-    private fun waterfall(column: Int, row: Int, time: Float): Float {
+    private fun waterfall(column: Int, row: Int, rows: Int, time: Float): Float {
         val travel = (time * 1.7f + column * 0.61f) % (rows + 1f)
         return (1f - abs(row - travel) / 2.1f).coerceIn(0f, 1f)
     }
