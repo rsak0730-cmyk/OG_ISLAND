@@ -56,7 +56,7 @@ See [implementation status](docs/IMPLEMENTATION_STATUS.md), [privacy and permiss
 4. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The debug build uses application ID `com.ogisland.app.debug`.
 5. Install with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
 
-GitHub Actions runs the same unit tests/build on pushes to this branch and uploads the APK as **OG-Island-debug-APK**. The last previously verified run for commit `3aa5a392634e7302afe537ba08302723b0836bc1` is [here](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48561360964); it predates the current per-activity/preset/download changes. The artifact is a ZIP bundle retained for 14 days.
+GitHub Actions passed `:app:testDebugUnitTest` and `:app:assembleDebug` for the current implementation commit `d3258176c9e4ec39a9f1074433a241d22a269e07` in [run 48568672275](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48568672275). It uploaded **OG-Island-debug-APK** (1,033,546 bytes, 14-day retention). The artifact is a ZIP bundle; extract `app-debug.apk` before installing.
 
 ## First-run setup
 
