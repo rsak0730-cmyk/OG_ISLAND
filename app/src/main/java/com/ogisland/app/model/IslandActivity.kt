@@ -1,0 +1,64 @@
+package com.ogisland.app.model
+
+import android.graphics.drawable.Drawable
+
+/** One real, currently observable activity. No synthetic activity state is published. */
+enum class ActivityKind(
+    val label: String,
+    val defaultPriority: Int,
+    val accent: Int,
+    val pixelStyle: PixelStyle,
+) {
+    CALL("Call", 0, 0xFFFF647C.toInt(), PixelStyle.WAVE),
+    ALERT("Alert", 1, 0xFFFFB454.toInt(), PixelStyle.RIPPLE),
+    NAVIGATION("Navigation", 2, 0xFF62A8FF.toInt(), PixelStyle.WAVE),
+    MEDIA("Media", 3, 0xFF36D9FF.toInt(), PixelStyle.EQUALIZER),
+    TIMER("Timer", 4, 0xFFFFB85C.toInt(), PixelStyle.SCANNER),
+    STOPWATCH("Stopwatch", 5, 0xFF8BE9FF.toInt(), PixelStyle.EQUALIZER),
+    FILE_TRANSFER("Transfer", 6, 0xFF72E2C3.toInt(), PixelStyle.WATERFALL),
+    DOWNLOAD("Download", 7, 0xFF77D6FF.toInt(), PixelStyle.WATERFALL),
+    BLUETOOTH("Bluetooth", 8, 0xFF789BFF.toInt(), PixelStyle.ORBIT),
+    NOTIFICATION("Notification", 9, 0xFFB4A0FF.toInt(), PixelStyle.MORPHING),
+    CHARGING("Charging", 10, 0xFF70E7B6.toInt(), PixelStyle.MORPHING),
+}
+
+enum class PixelStyle {
+    EQUALIZER,
+    EXPLOSION,
+    RIPPLE,
+    WATERFALL,
+    ORBIT,
+    SCANNER,
+    SHIMMER,
+    MORPHING,
+    WAVE,
+    DISSOLVE,
+}
+
+data class IslandActivity(
+    val id: String,
+    val kind: ActivityKind,
+    val title: String,
+    val detail: String = "",
+    val sourcePackage: String? = null,
+    val notificationKey: String? = null,
+    val icon: Drawable? = null,
+    val progress: Float? = null,
+    val positionMs: Long? = null,
+    val durationMs: Long? = null,
+    val isPlaying: Boolean = false,
+    val mediaActions: Long = 0L,
+    val isPersistent: Boolean = false,
+    val isOngoing: Boolean = false,
+    val hasContentIntent: Boolean = false,
+    val canDismiss: Boolean = false,
+    val actionLabels: List<String> = emptyList(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+) {
+    val shortLabel: String
+        get() = when (kind) {
+            ActivityKind.MEDIA -> title.ifBlank { "Media" }
+            ActivityKind.NOTIFICATION, ActivityKind.ALERT, ActivityKind.CALL -> title.ifBlank { kind.label }
+            else -> kind.label
+        }
+}

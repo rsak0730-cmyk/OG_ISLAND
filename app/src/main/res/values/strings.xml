@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">OG Island</string>
+    <string name="notification_channel_name">OG Island is running</string>
+    <string name="notification_channel_description">Keeps the camera-aligned island available while you use it</string>
+    <string name="island_running_title">OG Island is active</string>
+    <string name="island_running_text">Tap to open Island Studio. Activity details stay on this device.</string>
+</resources>
