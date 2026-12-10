@@ -35,7 +35,7 @@ jobs:
           result=${PIPESTATUS[0]}
           set -e
           if [ "$result" -ne 0 ]; then
-            tail -n 35 gradle-build.log | python3 -c 'import sys; message = sys.stdin.read().replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"); print(f"::error title=Gradle output tail::{message}")'
+            tail -n 100 gradle-build.log | python3 -c 'import sys; message = sys.stdin.read().replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"); print(f"::error title=Gradle output tail::{message}")'
             exit "$result"
           fi
 
