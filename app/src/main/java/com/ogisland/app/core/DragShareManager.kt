@@ -1,7 +1,10 @@
 package com.ogisland.app.core
 
+import android.app.Activity
 import android.content.ClipDescription
 import android.content.ClipData
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -19,9 +22,22 @@ object DragShareManager {
         }
     }
 
+    private fun activityFrom(context: Context): Activity? {
+        var current = context
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return current as? Activity
+    }
+
     fun shareFromDrop(view: View, event: DragEvent): Boolean {
         if (event.action != DragEvent.ACTION_DROP || !accepts(event.clipDescription)) return false
-        val permissions = if (Build.VERSION.SDK_INT >= 24) runCatching { view.requestDragAndDropPermissions(event) }.getOrNull() else null
+        val permissions = if (Build.VERSION.SDK_INT >= 24) {
+            activityFrom(view.context)?.let { activity ->
+                runCatching { activity.requestDragAndDropPermissions(event) }.getOrNull()
+            }
+        } else null
         return try {
             val clip = event.clipData ?: return false
             val item = clip.getItemAt(0)

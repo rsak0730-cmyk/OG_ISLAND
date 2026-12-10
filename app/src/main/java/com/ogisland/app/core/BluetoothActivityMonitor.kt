@@ -21,7 +21,7 @@ class BluetoothActivityMonitor(context: Context) {
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                BluetoothProfile.ACTION_CONNECTION_STATE_CHANGED,
+                BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED,
                 BluetoothDevice.ACTION_ACL_CONNECTED,
                 BluetoothDevice.ACTION_ACL_DISCONNECTED,
                 BluetoothAdapter.ACTION_STATE_CHANGED -> refresh()
@@ -38,7 +38,7 @@ class BluetoothActivityMonitor(context: Context) {
             return
         }
         val filter = IntentFilter().apply {
-            addAction(BluetoothProfile.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
             addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
@@ -76,15 +76,12 @@ class BluetoothActivityMonitor(context: Context) {
                 return
             }
             val name = runCatching { device.name }.getOrNull()?.takeIf(String::isNotBlank) ?: "Connected device"
-            val battery = if (Build.VERSION.SDK_INT >= 33) runCatching { device.batteryLevel }.getOrNull()?.takeIf { it in 0..100 } else null
-            val detail = battery?.let { "Connected · $it%" } ?: "Connected"
             ActivityCoordinator.update(
                 IslandActivity(
                     id = "system:bluetooth",
                     kind = ActivityKind.BLUETOOTH,
                     title = name,
-                    detail = detail,
-                    progress = battery?.div(100f),
+                    detail = "Connected",
                     isOngoing = true,
                     updatedAtMs = System.currentTimeMillis(),
                 ),

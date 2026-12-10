@@ -12,7 +12,6 @@ import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.Rect
 import android.graphics.RectF
-import android.graphics.Region
 import android.graphics.Shader
 import android.graphics.SweepGradient
 import android.media.session.PlaybackState
@@ -24,7 +23,6 @@ import android.util.AttributeSet
 import android.view.DragEvent
 import android.view.MotionEvent
 import android.view.View
-import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.OvershootInterpolator
 import com.ogisland.app.core.ActivityActionDispatcher
@@ -89,12 +87,6 @@ class IslandCanvasView @JvmOverloads constructor(
     private var cameraCutoutBounds: RectF? = null
     private val actionHits = ArrayList<ActionHit>(4)
     private val miniHits = LinkedHashMap<String, RectF>()
-    private val touchableRegion = Region()
-    private val internalInsetsListener = ViewTreeObserver.OnComputeInternalInsetsListener { info ->
-        info.setTouchableInsets(ViewTreeObserver.InternalInsetsInfo.TOUCHABLE_INSETS_REGION)
-        info.touchableRegion.set(touchableRegion)
-    }
-    private var internalInsetsRegistered = false
     private var progressHit: RectF? = null
 
     private val animationFrame = object : Runnable {
@@ -289,10 +281,6 @@ class IslandCanvasView @JvmOverloads constructor(
         if (dragHover) drawDragHint(canvas, shape, radius)
         if (config.miniPillsEnabled) drawMiniPills(canvas, shape.bottom + dp(MINI_TOP_GAP_DP), morph > 0.25f)
         if (previewMode && activities.isEmpty()) drawPreviewLabel(canvas, shape)
-        if (!previewMode) {
-            touchableRegion.set(Rect(shape.left.toInt(), shape.top.toInt(), shape.right.toInt(), shape.bottom.toInt()))
-            miniHits.values.forEach { rect -> touchableRegion.union(Rect(rect.left.toInt(), rect.top.toInt(), rect.right.toInt(), rect.bottom.toInt())) }
-        }
     }
 
     private fun drawGlass(canvas: Canvas, rect: RectF, radius: Float, activity: IslandActivity?) {
@@ -873,19 +861,11 @@ class IslandCanvasView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (!previewMode && !internalInsetsRegistered) {
-            viewTreeObserver.addOnComputeInternalInsetsListener(internalInsetsListener)
-            internalInsetsRegistered = true
-        }
         startFrames()
     }
 
     override fun onDetachedFromWindow() {
         stopFrames()
-        if (internalInsetsRegistered) {
-            if (viewTreeObserver.isAlive) viewTreeObserver.removeOnComputeInternalInsetsListener(internalInsetsListener)
-            internalInsetsRegistered = false
-        }
         morphAnimator?.cancel()
         frameHandler.removeCallbacks(longPressRunnable)
         pendingTap?.let(frameHandler::removeCallbacks)
