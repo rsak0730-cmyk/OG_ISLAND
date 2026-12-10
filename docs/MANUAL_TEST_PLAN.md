@@ -6,7 +6,7 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 | --- | --- | --- |
 | 1 | Fresh install and launch | Overview opens; permissions are explained, not silently granted |
 | 2 | Deny overlay access | Island service does not leave a window/foreground task running |
-| 3 | Grant overlay access and enable | One pill appears centered over the reported camera cutout; no duplicate on re-enable |
+| 3 | Grant overlay access and enable; open Overview and Studio while a notification is active | One pill appears centered over the reported camera cutout without covering the app header; no duplicate on re-enable |
 | 4 | Change width/height/radius/offset in Studio | Preview and live overlay update; compact pixels do not resize the pill |
 | 5 | Tap, double-tap, hold, horizontal/vertical swipes | Defaults expand, open source app, show controls, switch, collapse/expand; configured alternatives take effect |
 | 6 | Expand/collapse animation under repeated taps | No clipping, stale height, extra overlay or broken corner morph |
