@@ -27,6 +27,7 @@ import android.widget.Toast
 import com.ogisland.app.core.ActivityCoordinator
 import com.ogisland.app.core.ActivityHistoryStore
 import com.ogisland.app.core.AnimationQuality
+import com.ogisland.app.core.DownloadManagerActivityMonitor
 import com.ogisland.app.core.BorderStyle
 import com.ogisland.app.core.ExpansionStyle
 import com.ogisland.app.core.GestureBehavior
@@ -35,6 +36,7 @@ import com.ogisland.app.core.IslandConfig
 import com.ogisland.app.core.IslandRuntime
 import com.ogisland.app.core.IslandSettings
 import com.ogisland.app.core.IslandTheme
+import com.ogisland.app.core.MapsNavigationLauncher
 import com.ogisland.app.core.PlatformPermissions
 import com.ogisland.app.core.StopwatchEngine
 import com.ogisland.app.core.TimerEngine
@@ -52,6 +54,7 @@ class MainActivity : Activity() {
     private var pendingEnable = false
     private var preview: IslandCanvasView? = null
     private var currentRoot: LinearLayout? = null
+    private var pendingPresetExport: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -68,6 +71,34 @@ class MainActivity : Activity() {
         if (::settings.isInitialized) {
             ActivityCoordinator.setPriorityOrder(settings.priorityOrder())
             if (currentRoot != null) render()
+        }
+    }
+
+    @Deprecated("The Storage Access Framework result API is used for broad Android-version compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        when (requestCode) {
+            REQUEST_EXPORT_PRESET -> {
+                val document = pendingPresetExport
+                pendingPresetExport = null
+                if (resultCode != RESULT_OK || data?.data == null || document == null) return
+                val saved = runCatching {
+                    contentResolver.openOutputStream(data.data!!, "wt")?.use { stream ->
+                        stream.write(document.toByteArray(Charsets.UTF_8))
+                    } != null
+                }.getOrDefault(false)
+                Toast.makeText(this, if (saved) "Preset exported" else "Could not write the preset file", Toast.LENGTH_LONG).show()
+            }
+            REQUEST_IMPORT_PRESET -> {
+                if (resultCode != RESULT_OK || data?.data == null) return
+                val document = readPresetDocument(data.data!!) ?: run {
+                    Toast.makeText(this, "Could not read preset file (maximum 256 KB)", Toast.LENGTH_LONG).show()
+                    return
+                }
+                val fallback = data.data?.lastPathSegment?.substringAfterLast(':')
+                    ?.removeSuffix(".ogisland.json")?.removeSuffix(".json")
+                importPresetDocument(document, fallback)
+            }
         }
     }
 
@@ -206,7 +237,7 @@ class MainActivity : Activity() {
 
         val quick = card(parent)
         quick.addView(sectionTitle("Quick activities"))
-        quick.addView(label("These are local tools. Media, charging, Bluetooth and notification pills appear only when Android reports them.", 12f, 0xFF9BAFC2.toInt(), false).apply { setPadding(0, dp(3), 0, dp(12)) })
+        quick.addView(label("Timer and stopwatch run locally. Navigation and downloads use Android's public APIs; notification and system activities appear only when Android reports them.", 12f, 0xFF9BAFC2.toInt(), false).apply { setPadding(0, dp(3), 0, dp(12)) })
         val activityRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         activityRow.addView(secondaryButton("＋  Timer") { showTimerDialog() }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { rightMargin = dp(5) })
         activityRow.addView(secondaryButton(if (StopwatchEngine.isRunning(this)) "Ⅱ  Stopwatch" else "◷  Stopwatch") {
@@ -214,6 +245,8 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Stopwatch updated", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(0, dp(46), 1f).apply { leftMargin = dp(5) })
         quick.addView(activityRow)
+        quick.addView(secondaryButton("⌖  Navigate to a destination") { showNavigationDialog() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(7) })
+        quick.addView(secondaryButton("↓  Download from a URL") { showDownloadDialog() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { topMargin = dp(7) })
         val resetButton = textButton("Reset stopwatch", 11f, 0xFF9EB1C3.toInt(), false) { StopwatchEngine.reset(this) }
         quick.addView(resetButton, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(35)).apply { topMargin = dp(4) })
 
@@ -336,6 +369,13 @@ class MainActivity : Activity() {
                     render()
                 }.show()
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(7) })
+        behaviour.addView(secondaryButton("Per-activity collapse overrides · ${current.collapseOverrides.size}") {
+            showCollapsePolicyDialog(current) { updated ->
+                current = updated
+                savePreview(current)
+                render()
+            }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(7) })
         val tapChoices = listOf(GestureBehavior.NONE, GestureBehavior.TOGGLE_EXPANSION, GestureBehavior.OPEN_ACTIVITY, GestureBehavior.QUICK_CONTROLS)
         val doubleTapChoices = listOf(GestureBehavior.NONE, GestureBehavior.OPEN_ACTIVITY, GestureBehavior.TOGGLE_EXPANSION, GestureBehavior.QUICK_CONTROLS)
         val longPressChoices = listOf(GestureBehavior.NONE, GestureBehavior.QUICK_CONTROLS, GestureBehavior.TOGGLE_EXPANSION, GestureBehavior.OPEN_ACTIVITY)
@@ -366,20 +406,77 @@ class MainActivity : Activity() {
 
         val presets = card(parent)
         presets.addView(sectionTitle("Your presets"))
-        presets.addView(label("Save geometry, theme and animation settings on this device.", 11f, 0xFF91A5B9.toInt(), false))
+        presets.addView(label("Keep looks on this device, or export/import a portable JSON preset.", 11f, 0xFF91A5B9.toInt(), false))
         presets.addView(secondaryButton("Save current preset") { showSavePresetDialog(current) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(9) })
+        presets.addView(secondaryButton("Import preset from file") { requestPresetImport() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(42)).apply { topMargin = dp(7) })
         settings.presetNames().forEach { name ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            row.addView(label(name, 12f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(42), 1f))
+            row.addView(label(name, 11f, Color.WHITE, true), LinearLayout.LayoutParams(0, dp(42), 1f))
             row.addView(smallAction("Load") {
                 settings.loadPreset(name)?.let { current = it; settings.save(it); render() }
-            }, LinearLayout.LayoutParams(dp(72), dp(34)))
+            }, LinearLayout.LayoutParams(dp(52), dp(34)).apply { rightMargin = dp(4) })
+            row.addView(smallAction("Export") { requestPresetExport(name) }, LinearLayout.LayoutParams(dp(58), dp(34)).apply { rightMargin = dp(4) })
+            row.addView(smallAction("Delete") { confirmDeletePreset(name) }, LinearLayout.LayoutParams(dp(58), dp(34)))
             presets.addView(row)
         }
 
         val privacy = card(parent)
         privacy.addView(sectionTitle("Privacy & limits"))
         privacy.addView(label("Notification previews stay local. Replies and mark-as-read actions appear only when the source notification publishes a RemoteInput or matching action, and you confirm any reply before sending. Activity history is opt-in, stores titles only, and can be cleared here. Android does not expose private video metadata or unrestricted audio levels to an overlay.", 11f, 0xFF9BAFC2.toInt(), false))
+    }
+
+    private fun showCollapsePolicyDialog(config: IslandConfig, onSave: (IslandConfig) -> Unit) {
+        val kinds = ActivityKind.entries
+        var selectedKind = kinds.first()
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), 0)
+        }
+        val picker = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, kinds.map { it.label })
+        }
+        val delayInput = EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            hint = "Seconds (0 disables)"
+        }
+        val summary = label("Choose an activity type.", 11f, 0xFF91A5B9.toInt(), false)
+        content.addView(picker, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(48)))
+        content.addView(delayInput, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)))
+        content.addView(summary, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        fun showKind(kind: ActivityKind) {
+            selectedKind = kind
+            val override = config.collapseOverrides[kind]
+            delayInput.setText((override ?: config.autoCollapseSeconds).toString())
+            summary.text = if (override == null) {
+                "Using global default: ${config.autoCollapseSeconds} seconds. Saving adds a per-type override."
+            } else {
+                "Current override: $override seconds. Use the reset button to inherit the global default."
+            }
+        }
+        showKind(selectedKind)
+        picker.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parentView: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parentView: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                kinds.getOrNull(position)?.let(::showKind)
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Per-activity auto-collapse")
+            .setMessage("Choose a delay from 0 to 600 seconds. Zero disables collapse for this activity type.")
+            .setView(content)
+            .setNegativeButton("Cancel", null)
+            .setNeutralButton("Use global default") { _, _ ->
+                onSave(config.copy(collapseOverrides = config.collapseOverrides - selectedKind))
+            }
+            .setPositiveButton("Save override") { _, _ ->
+                val seconds = delayInput.text.toString().toIntOrNull()
+                if (seconds == null) {
+                    Toast.makeText(this, "Enter a delay from 0 to 600 seconds", Toast.LENGTH_LONG).show()
+                } else {
+                    onSave(config.copy(collapseOverrides = config.collapseOverrides + (selectedKind to seconds.coerceIn(0, 600))))
+                }
+            }
+            .show()
     }
 
     private fun showActivityHistory() {
@@ -484,6 +581,60 @@ class MainActivity : Activity() {
         parent.addView(View(this).apply { setBackgroundColor(0xFF182637.toInt()) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
     }
 
+    private fun showNavigationDialog() {
+        val destination = EditText(this).apply {
+            hint = "Place, address or business"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF71869A.toInt())
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Navigate with Maps")
+            .setMessage("Enter a destination. OG Island opens Google Maps when installed, then shows turn-by-turn details only if Maps publishes its navigation notification.")
+            .setView(destination)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Open navigation") { _, _ ->
+                val query = destination.text.toString().trim()
+                if (MapsNavigationLauncher.launch(this, query)) {
+                    Toast.makeText(this, "Opening navigation", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "No compatible navigation app was found", Toast.LENGTH_LONG).show()
+                }
+            }
+            .show()
+    }
+
+    private fun showDownloadDialog() {
+        val urlInput = EditText(this).apply {
+            hint = "https://example.com/file.zip"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setTextColor(Color.WHITE)
+            setHintTextColor(0xFF71869A.toInt())
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Download a file")
+            .setMessage("OG Island sends the URL to Android DownloadManager. The file is saved in OG Island's app-specific Downloads folder and appears as a tracked activity while the island is running.")
+            .setView(urlInput)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Download") { _, _ ->
+                val url = urlInput.text.toString().trim()
+                if (!DownloadManagerActivityMonitor.isHttpsUrl(url)) {
+                    Toast.makeText(this, "Enter a valid HTTPS URL", Toast.LENGTH_LONG).show()
+                } else {
+                    val id = DownloadManagerActivityMonitor.enqueue(this, url)
+                    Toast.makeText(
+                        this,
+                        if (id != null) "Download queued" else "Android could not start this download",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                    if (id != null) render()
+                }
+            }
+            .show()
+    }
+
     private fun showTimerDialog() {
         val picker = NumberPicker(this).apply { minValue = 1; maxValue = 180; value = 5; wrapSelectorWheel = false }
         val labelInput = EditText(this).apply {
@@ -533,6 +684,101 @@ class MainActivity : Activity() {
                     Toast.makeText(this, "Enter valid hex colours, for example #18C8F8", Toast.LENGTH_LONG).show()
                 }
             }.show()
+    }
+
+    private fun confirmDeletePreset(name: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete preset?")
+            .setMessage("“$name” will be removed from this device. An exported JSON file is not affected.")
+            .setNegativeButton("Keep", null)
+            .setPositiveButton("Delete") { _, _ ->
+                if (settings.deletePreset(name)) {
+                    Toast.makeText(this, "Preset deleted", Toast.LENGTH_SHORT).show()
+                    render()
+                } else {
+                    Toast.makeText(this, "Preset was not found", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    private fun requestPresetExport(name: String) {
+        val document = settings.exportPreset(name)
+        if (document == null) {
+            Toast.makeText(this, "Could not export this preset", Toast.LENGTH_LONG).show()
+            return
+        }
+        pendingPresetExport = document
+        val fileName = name.trim().replace(Regex("[^A-Za-z0-9._-]"), "_").take(32).ifBlank { "preset" }
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, "$fileName.ogisland.json")
+        }
+        try {
+            startActivityForResult(intent, REQUEST_EXPORT_PRESET)
+        } catch (_: Exception) {
+            pendingPresetExport = null
+            Toast.makeText(this, "No file picker is available", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun requestPresetImport() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT_PRESET)
+        } catch (_: Exception) {
+            Toast.makeText(this, "No file picker is available", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun readPresetDocument(uri: Uri): String? {
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8 * 1024)
+                var total = 0
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_PRESET_DOCUMENT_BYTES) throw IllegalArgumentException("Preset document is too large")
+                    output.write(buffer, 0, count)
+                }
+                output.toString(Charsets.UTF_8.name())
+            }
+        }.getOrNull()
+    }
+
+    private fun importPresetDocument(document: String, fallbackName: String?) {
+        val name = settings.importedPresetName(document, fallbackName)
+        if (name == null) {
+            Toast.makeText(this, "This file is not a valid OG Island preset", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (settings.hasPreset(name)) {
+            AlertDialog.Builder(this)
+                .setTitle("Replace preset?")
+                .setMessage("A preset named “$name” already exists. Replace it with the imported settings?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Replace") { _, _ -> finishPresetImport(name, document, replace = true) }
+                .show()
+        } else {
+            finishPresetImport(name, document, replace = false)
+        }
+    }
+
+    private fun finishPresetImport(name: String, document: String, replace: Boolean) {
+        if (settings.importPreset(name, document, replaceExisting = replace)) {
+            Toast.makeText(this, "Preset imported: $name", Toast.LENGTH_SHORT).show()
+            render()
+        } else {
+            Toast.makeText(this, "Could not import this preset", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun showSavePresetDialog(config: IslandConfig) {
@@ -720,5 +966,8 @@ class MainActivity : Activity() {
     companion object {
         private const val REQUEST_POST_NOTIFICATIONS = 4101
         private const val REQUEST_BLUETOOTH = 4102
+        private const val REQUEST_EXPORT_PRESET = 4103
+        private const val REQUEST_IMPORT_PRESET = 4104
+        private const val MAX_PRESET_DOCUMENT_BYTES = 256 * 1024
     }
 }

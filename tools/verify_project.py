@@ -20,6 +20,7 @@ def main() -> int:
     require(app is not None, "AndroidManifest.xml has no application")
     permissions = {node.attrib.get(ANDROID + "name") for node in manifest.findall("uses-permission")}
     for permission in (
+        "android.permission.INTERNET",
         "android.permission.SYSTEM_ALERT_WINDOW",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",

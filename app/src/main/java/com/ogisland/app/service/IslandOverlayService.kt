@@ -24,6 +24,7 @@ import com.ogisland.app.core.ActivityHistoryStore
 import com.ogisland.app.core.BatteryActivityMonitor
 import com.ogisland.app.core.BluetoothActivityMonitor
 import com.ogisland.app.core.CameraCutoutManager
+import com.ogisland.app.core.DownloadManagerActivityMonitor
 import com.ogisland.app.core.IslandRuntime
 import com.ogisland.app.core.IslandSettings
 import com.ogisland.app.core.StopwatchEngine
@@ -50,6 +51,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
     private var layoutParams: WindowManager.LayoutParams? = null
     private var batteryMonitor: BatteryActivityMonitor? = null
     private var bluetoothMonitor: BluetoothActivityMonitor? = null
+    private var downloadMonitor: DownloadManagerActivityMonitor? = null
     private var screenReceiverRegistered = false
     private var overlayAdded = false
     private var legacyCutoutBounds: Rect? = null
@@ -93,6 +95,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
         StopwatchEngine.resume(this)
         batteryMonitor = BatteryActivityMonitor(this).also(BatteryActivityMonitor::start)
         bluetoothMonitor = BluetoothActivityMonitor(this).also(BluetoothActivityMonitor::start)
+        downloadMonitor = DownloadManagerActivityMonitor(this).also(DownloadManagerActivityMonitor::start)
         registerScreenReceiver()
         registerComponentCallbacks(this)
         if (com.ogisland.app.core.PlatformPermissions.hasOverlay(this)) {
@@ -147,8 +150,10 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
         ActivityCoordinator.removeObserver(observer)
         batteryMonitor?.stop()
         bluetoothMonitor?.stop()
+        downloadMonitor?.stop()
         batteryMonitor = null
         bluetoothMonitor = null
+        downloadMonitor = null
         if (screenReceiverRegistered) runCatching { unregisterReceiver(screenReceiver) }
         screenReceiverRegistered = false
         unregisterComponentCallbacks(this)

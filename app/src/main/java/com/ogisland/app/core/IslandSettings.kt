@@ -92,6 +92,7 @@ data class IslandConfig(
     val verticalSwipeGesture: GestureBehavior = GestureBehavior.EXPAND_COLLAPSE,
     val quality: AnimationQuality = AnimationQuality.BALANCED,
     val autoCollapseSeconds: Int = 6,
+    val collapseOverrides: Map<ActivityKind, Int> = emptyMap(),
     val miniPillsEnabled: Boolean = true,
     val idlePixelsEnabled: Boolean = true,
     val horizontalOffsetDp: Int = 0,
@@ -103,6 +104,9 @@ data class IslandConfig(
     val primaryColor: Int get() = customPrimary.takeUnless { it == Color.TRANSPARENT } ?: theme.primary
     val secondaryColor: Int get() = customSecondary.takeUnless { it == Color.TRANSPARENT } ?: theme.secondary
     val glowColor: Int get() = customGlow.takeUnless { it == Color.TRANSPARENT } ?: theme.glow
+
+    fun collapseSecondsFor(kind: ActivityKind?): Int =
+        kind?.let(collapseOverrides::get)?.coerceIn(0, 600) ?: autoCollapseSeconds.coerceIn(0, 600)
 }
 
 /** SharedPreferences keeps all customization local and works without a cloud account or database. */
@@ -128,7 +132,8 @@ class IslandSettings(context: Context) {
         horizontalSwipeGesture = enumValue(prefs.getString("gesture_horizontal", null), GestureBehavior.SWITCH_ACTIVITY),
         verticalSwipeGesture = enumValue(prefs.getString("gesture_vertical", null), GestureBehavior.EXPAND_COLLAPSE),
         quality = enumValue(prefs.getString("quality", null), AnimationQuality.BALANCED),
-        autoCollapseSeconds = prefs.getInt("collapse_seconds", 6).coerceAtLeast(0),
+        autoCollapseSeconds = prefs.getInt("collapse_seconds", 6).coerceIn(0, 600),
+        collapseOverrides = parseCollapseOverrides(prefs.getString("collapse_overrides", null)),
         miniPillsEnabled = prefs.getBoolean("mini_pills", true),
         idlePixelsEnabled = prefs.getBoolean("idle_pixels", true),
         horizontalOffsetDp = prefs.getInt("offset_x", 0).coerceIn(-80, 80),
@@ -158,7 +163,8 @@ class IslandSettings(context: Context) {
             .putString("gesture_horizontal", config.horizontalSwipeGesture.name)
             .putString("gesture_vertical", config.verticalSwipeGesture.name)
             .putString("quality", config.quality.name)
-            .putInt("collapse_seconds", config.autoCollapseSeconds.coerceAtLeast(0))
+            .putInt("collapse_seconds", config.autoCollapseSeconds.coerceIn(0, 600))
+            .putString("collapse_overrides", encodeCollapseOverrides(config.collapseOverrides))
             .putBoolean("mini_pills", config.miniPillsEnabled)
             .putBoolean("idle_pixels", config.idlePixelsEnabled)
             .putInt("offset_x", config.horizontalOffsetDp.coerceIn(-80, 80))
@@ -193,77 +199,162 @@ class IslandSettings(context: Context) {
     }
 
     fun savePreset(name: String, config: IslandConfig) {
-        val key = presetKey(name)
-        val json = JSONObject()
-            .put("theme", config.theme.name)
-            .put("width", config.widthDp)
-            .put("height", config.heightDp)
-            .put("radius", config.cornerRadiusDp)
-            .put("border", config.borderWidthDp.toDouble())
-            .put("glow", config.glowIntensity.toDouble())
-            .put("transparency", config.transparency.toDouble())
-            .put("speed", config.animationSpeed.toDouble())
-            .put("borderStyle", config.borderStyle.name)
-            .put("expansionStyle", config.expansionStyle.name)
-            .put("glassFinish", config.glassFinish.name)
-            .put("pixelStyle", config.pixelStyle.name)
-            .put("tapGesture", config.tapGesture.name)
-            .put("doubleTapGesture", config.doubleTapGesture.name)
-            .put("longPressGesture", config.longPressGesture.name)
-            .put("horizontalSwipeGesture", config.horizontalSwipeGesture.name)
-            .put("verticalSwipeGesture", config.verticalSwipeGesture.name)
-            .put("quality", config.quality.name)
-            .put("collapse", config.autoCollapseSeconds)
-            .put("mini", config.miniPillsEnabled)
-            .put("idle", config.idlePixelsEnabled)
-            .put("primary", config.customPrimary)
-            .put("secondary", config.customSecondary)
-            .put("glowColor", config.customGlow)
-            .toString()
-        val names = presetNames().toMutableSet().apply { add(name.trim()) }
-        prefs.edit().putString(key, json).putString("preset_names", JSONArray(names.toList()).toString()).apply()
+        val cleanName = cleanPresetName(name)
+        if (cleanName.isBlank()) return
+        val key = presetKey(cleanName)
+        val names = presetNames().filterNot { presetKey(it) == key }.toMutableList().apply { add(cleanName) }
+        prefs.edit()
+            .putString(key, encodePresetConfig(config).toString())
+            .putString("preset_names", JSONArray(names).toString())
+            .apply()
     }
 
     fun presetNames(): List<String> = runCatching {
         val array = JSONArray(prefs.getString("preset_names", "[]"))
-        List(array.length()) { array.getString(it) }.sorted()
+        List(array.length()) { array.getString(it) }.distinct().sorted()
     }.getOrDefault(emptyList())
 
-    fun loadPreset(name: String): IslandConfig? {
-        val stored = prefs.getString(presetKey(name), null) ?: return null
+    fun hasPreset(name: String): Boolean = prefs.contains(presetKey(cleanPresetName(name)))
+
+    fun deletePreset(name: String): Boolean {
+        val key = presetKey(cleanPresetName(name))
+        if (!prefs.contains(key)) return false
+        val names = presetNames().filterNot { presetKey(it) == key }
+        prefs.edit().remove(key).putString("preset_names", JSONArray(names).toString()).apply()
+        return true
+    }
+
+    /** Versioned, portable JSON document; no device identifiers or runtime activity data are included. */
+    fun exportPreset(name: String): String? {
+        val key = presetKey(cleanPresetName(name))
+        val canonicalName = presetNames().firstOrNull { presetKey(it) == key } ?: return null
+        val stored = prefs.getString(presetKey(canonicalName), null) ?: return null
         return runCatching {
-            val json = JSONObject(stored)
-            val current = snapshot()
-            current.copy(
-                theme = enumValue(json.optString("theme"), current.theme),
-                widthDp = json.optInt("width", current.widthDp),
-                heightDp = json.optInt("height", current.heightDp),
-                cornerRadiusDp = json.optInt("radius", current.cornerRadiusDp),
-                borderWidthDp = json.optDouble("border", current.borderWidthDp.toDouble()).toFloat(),
-                glowIntensity = json.optDouble("glow", current.glowIntensity.toDouble()).toFloat(),
-                transparency = json.optDouble("transparency", current.transparency.toDouble()).toFloat(),
-                animationSpeed = json.optDouble("speed", current.animationSpeed.toDouble()).toFloat(),
-                borderStyle = enumValue(json.optString("borderStyle"), current.borderStyle),
-                expansionStyle = enumValue(json.optString("expansionStyle"), current.expansionStyle),
-                glassFinish = enumValue(json.optString("glassFinish"), current.glassFinish),
-                pixelStyle = enumValue(json.optString("pixelStyle"), current.pixelStyle),
-                tapGesture = enumValue(json.optString("tapGesture"), current.tapGesture),
-                doubleTapGesture = enumValue(json.optString("doubleTapGesture"), current.doubleTapGesture),
-                longPressGesture = enumValue(json.optString("longPressGesture"), current.longPressGesture),
-                horizontalSwipeGesture = enumValue(json.optString("horizontalSwipeGesture"), current.horizontalSwipeGesture),
-                verticalSwipeGesture = enumValue(json.optString("verticalSwipeGesture"), current.verticalSwipeGesture),
-                quality = enumValue(json.optString("quality"), current.quality),
-                autoCollapseSeconds = json.optInt("collapse", current.autoCollapseSeconds),
-                miniPillsEnabled = json.optBoolean("mini", current.miniPillsEnabled),
-                idlePixelsEnabled = json.optBoolean("idle", current.idlePixelsEnabled),
-                customPrimary = json.optInt("primary", current.customPrimary),
-                customSecondary = json.optInt("secondary", current.customSecondary),
-                customGlow = json.optInt("glowColor", current.customGlow),
-            )
+            JSONObject()
+                .put("format", "og-island-preset")
+                .put("version", 1)
+                .put("name", canonicalName)
+                .put("config", JSONObject(stored))
+                .toString(2)
         }.getOrNull()
     }
 
-    private fun presetKey(name: String) = "preset_${name.trim().lowercase().replace(Regex("[^a-z0-9_-]"), "_")}"
+    fun importedPresetName(document: String, fallbackName: String? = null): String? = runCatching {
+        val root = JSONObject(document)
+        val config = root.optJSONObject("config") ?: root
+        if (!hasPresetConfigFields(config)) return@runCatching null
+        cleanPresetName(root.optString("name").takeIf { it.isNotBlank() && it != "null" } ?: fallbackName.orEmpty())
+            .takeIf(String::isNotBlank)
+    }.getOrNull()
+
+    /** Imports only known presentation settings and normalizes them before storing. */
+    fun importPreset(name: String, document: String, replaceExisting: Boolean = false): Boolean {
+        val cleanName = cleanPresetName(name)
+        if (cleanName.isBlank()) return false
+        val key = presetKey(cleanName)
+        val namesBefore = presetNames()
+        if (!replaceExisting && namesBefore.any { presetKey(it) == key }) return false
+        val storedConfig = runCatching {
+            val root = JSONObject(document)
+            val configJson = root.optJSONObject("config") ?: root
+            if (hasPresetConfigFields(configJson)) {
+                encodePresetConfig(presetConfig(configJson, IslandConfig()))
+            } else {
+                null
+            }
+        }.getOrNull() ?: return false
+        val names = namesBefore.filterNot { presetKey(it) == key }.toMutableList().apply { add(cleanName) }
+        prefs.edit()
+            .putString(key, storedConfig.toString())
+            .putString("preset_names", JSONArray(names).toString())
+            .apply()
+        return true
+    }
+
+    fun loadPreset(name: String): IslandConfig? {
+        val stored = prefs.getString(presetKey(name), null) ?: return null
+        return runCatching { presetConfig(JSONObject(stored), snapshot()) }.getOrNull()
+    }
+
+    private fun presetConfig(json: JSONObject, current: IslandConfig): IslandConfig = current.copy(
+        theme = enumValue(json.optString("theme"), current.theme),
+        widthDp = json.optInt("width", current.widthDp).coerceIn(136, 300),
+        heightDp = json.optInt("height", current.heightDp).coerceIn(30, 62),
+        cornerRadiusDp = json.optInt("radius", current.cornerRadiusDp).coerceIn(12, 38),
+        borderWidthDp = json.optDouble("border", current.borderWidthDp.toDouble()).toFloat().coerceIn(0.5f, 4f),
+        glowIntensity = json.optDouble("glow", current.glowIntensity.toDouble()).toFloat().coerceIn(0f, 1f),
+        transparency = json.optDouble("transparency", current.transparency.toDouble()).toFloat().coerceIn(0.55f, 1f),
+        animationSpeed = json.optDouble("speed", current.animationSpeed.toDouble()).toFloat().coerceIn(0.25f, 2.5f),
+        borderStyle = enumValue(json.optString("borderStyle"), current.borderStyle),
+        expansionStyle = enumValue(json.optString("expansionStyle"), current.expansionStyle),
+        glassFinish = enumValue(json.optString("glassFinish"), current.glassFinish),
+        pixelStyle = enumValue(json.optString("pixelStyle"), current.pixelStyle),
+        tapGesture = enumValue(json.optString("tapGesture"), current.tapGesture),
+        doubleTapGesture = enumValue(json.optString("doubleTapGesture"), current.doubleTapGesture),
+        longPressGesture = enumValue(json.optString("longPressGesture"), current.longPressGesture),
+        horizontalSwipeGesture = enumValue(json.optString("horizontalSwipeGesture"), current.horizontalSwipeGesture),
+        verticalSwipeGesture = enumValue(json.optString("verticalSwipeGesture"), current.verticalSwipeGesture),
+        quality = enumValue(json.optString("quality"), current.quality),
+        autoCollapseSeconds = json.optInt("collapse", current.autoCollapseSeconds).coerceIn(0, 600),
+        collapseOverrides = parseCollapseOverrides(json.optJSONObject("collapseOverrides")?.toString()),
+        miniPillsEnabled = json.optBoolean("mini", current.miniPillsEnabled),
+        idlePixelsEnabled = json.optBoolean("idle", current.idlePixelsEnabled),
+        horizontalOffsetDp = json.optInt("offsetX", current.horizontalOffsetDp).coerceIn(-80, 80),
+        verticalOffsetDp = json.optInt("offsetY", current.verticalOffsetDp).coerceIn(-40, 80),
+        customPrimary = json.optInt("primary", current.customPrimary),
+        customSecondary = json.optInt("secondary", current.customSecondary),
+        customGlow = json.optInt("glowColor", current.customGlow),
+    )
+
+    private fun encodePresetConfig(config: IslandConfig): JSONObject = JSONObject()
+        .put("theme", config.theme.name)
+        .put("width", config.widthDp.coerceIn(136, 300))
+        .put("height", config.heightDp.coerceIn(30, 62))
+        .put("radius", config.cornerRadiusDp.coerceIn(12, 38))
+        .put("border", config.borderWidthDp.coerceIn(0.5f, 4f).toDouble())
+        .put("glow", config.glowIntensity.coerceIn(0f, 1f).toDouble())
+        .put("transparency", config.transparency.coerceIn(0.55f, 1f).toDouble())
+        .put("speed", config.animationSpeed.coerceIn(0.25f, 2.5f).toDouble())
+        .put("borderStyle", config.borderStyle.name)
+        .put("expansionStyle", config.expansionStyle.name)
+        .put("glassFinish", config.glassFinish.name)
+        .put("pixelStyle", config.pixelStyle.name)
+        .put("tapGesture", config.tapGesture.name)
+        .put("doubleTapGesture", config.doubleTapGesture.name)
+        .put("longPressGesture", config.longPressGesture.name)
+        .put("horizontalSwipeGesture", config.horizontalSwipeGesture.name)
+        .put("verticalSwipeGesture", config.verticalSwipeGesture.name)
+        .put("quality", config.quality.name)
+        .put("collapse", config.autoCollapseSeconds.coerceIn(0, 600))
+        .put("collapseOverrides", JSONObject(encodeCollapseOverrides(config.collapseOverrides)))
+        .put("mini", config.miniPillsEnabled)
+        .put("idle", config.idlePixelsEnabled)
+        .put("offsetX", config.horizontalOffsetDp.coerceIn(-80, 80))
+        .put("offsetY", config.verticalOffsetDp.coerceIn(-40, 80))
+        .put("primary", config.customPrimary)
+        .put("secondary", config.customSecondary)
+        .put("glowColor", config.customGlow)
+
+    private fun hasPresetConfigFields(json: JSONObject): Boolean =
+        listOf("theme", "width", "height", "borderStyle", "pixelStyle", "collapse", "collapseOverrides").any(json::has)
+
+    private fun encodeCollapseOverrides(overrides: Map<ActivityKind, Int>): String = JSONObject().apply {
+        overrides.forEach { (kind, seconds) -> put(kind.name, seconds.coerceIn(0, 600)) }
+    }.toString()
+
+    private fun parseCollapseOverrides(value: String?): Map<ActivityKind, Int> {
+        if (value.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val json = JSONObject(value)
+            ActivityKind.entries.mapNotNull { kind ->
+                if (json.has(kind.name)) kind to json.optInt(kind.name, 6).coerceIn(0, 600) else null
+            }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun cleanPresetName(name: String) = name.replace(Regex("[\\p{Cntrl}]"), " ").trim().take(32)
+
+    private fun presetKey(name: String) = "preset_${cleanPresetName(name).lowercase().replace(Regex("[^a-z0-9_-]"), "_")}"
 
     private inline fun <reified T : Enum<T>> enumValue(value: String?, fallback: T): T =
         value?.let { candidate -> enumValues<T>().firstOrNull { it.name == candidate } } ?: fallback

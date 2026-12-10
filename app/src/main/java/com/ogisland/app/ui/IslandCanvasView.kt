@@ -101,8 +101,9 @@ class IslandCanvasView @JvmOverloads constructor(
                 return
             }
             val now = SystemClock.uptimeMillis()
-            if (config.autoCollapseSeconds > 0 && expanded && !quickControls && !hasPersistentPriorityActivity()) {
-                val deadline = config.autoCollapseSeconds * 1_000L
+            val collapseDelaySeconds = config.collapseSecondsFor(mainItem()?.kind)
+            if (collapseDelaySeconds > 0 && expanded && !quickControls && !hasPersistentPriorityActivity()) {
+                val deadline = collapseDelaySeconds * 1_000L
                 if (now - lastInteractionTime >= deadline) setExpanded(false)
             }
             invalidate()
@@ -163,6 +164,7 @@ class IslandCanvasView @JvmOverloads constructor(
         if (urgentIndex >= 0 && (selectedIndex < 0 || urgentIndex < selectedIndex)) selectedActivityId = displayed[urgentIndex].id
         val newId = mainItem()?.id
         if (oldId != newId) {
+            lastInteractionTime = SystemClock.uptimeMillis()
             lastPixelStyle = activities.firstOrNull { it.id == oldId }?.kind?.pixelStyle
             pixelTransitionStart = SystemClock.uptimeMillis()
         }
@@ -176,6 +178,7 @@ class IslandCanvasView @JvmOverloads constructor(
 
     fun applySettings() {
         config = configSource.snapshot()
+        lastInteractionTime = SystemClock.uptimeMillis()
         invalidate()
         heightChangeListener?.invoke()
     }
@@ -610,7 +613,8 @@ class IslandCanvasView @JvmOverloads constructor(
             ActivityKind.STOPWATCH -> drawStopwatchDetails(canvas, rect, item, alpha, contentOffset)
             ActivityKind.CALL -> drawNotificationDetails(canvas, rect, item, alpha, isCall = true, contentOffset = contentOffset)
             ActivityKind.NOTIFICATION, ActivityKind.ALERT, ActivityKind.NAVIGATION,
-            ActivityKind.DOWNLOAD, ActivityKind.FILE_TRANSFER -> drawNotificationDetails(canvas, rect, item, alpha, isCall = false, contentOffset = contentOffset)
+            ActivityKind.DOWNLOAD, ActivityKind.FILE_TRANSFER, ActivityKind.SCREEN_RECORDING ->
+                drawNotificationDetails(canvas, rect, item, alpha, isCall = false, contentOffset = contentOffset)
             ActivityKind.CHARGING, ActivityKind.BLUETOOTH -> drawSystemDetails(canvas, rect, item, alpha, contentOffset)
         }
     }
@@ -738,6 +742,16 @@ class IslandCanvasView @JvmOverloads constructor(
     }
 
     private fun notificationActions(item: IslandActivity): List<ActionSpec> {
+        if (item.kind == ActivityKind.DOWNLOAD && item.downloadId != null) {
+            return buildList {
+                if (item.isOngoing) {
+                    add(ActionSpec("Cancel", ActivityActionDispatcher.Action.CANCEL))
+                } else {
+                    if (item.hasContentIntent) add(ActionSpec("Open", ActivityActionDispatcher.Action.OPEN))
+                    add(ActionSpec("Dismiss", ActivityActionDispatcher.Action.DISMISS))
+                }
+            }
+        }
         val result = ArrayList<ActionSpec>(3)
         item.remoteInputActions.firstOrNull()?.let { input ->
             result += ActionSpec(input.title.take(12), ActivityActionDispatcher.Action.REPLY, remoteInputActionIndex = input.actionIndex)

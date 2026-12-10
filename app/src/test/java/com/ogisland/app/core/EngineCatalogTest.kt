@@ -76,5 +76,13 @@ class EngineCatalogTest {
         assertEquals(GestureBehavior.QUICK_CONTROLS, defaults.longPressGesture)
         assertEquals(GestureBehavior.SWITCH_ACTIVITY, defaults.horizontalSwipeGesture)
         assertEquals(GestureBehavior.EXPAND_COLLAPSE, defaults.verticalSwipeGesture)
+        val policies = defaults.copy(collapseOverrides = mapOf(ActivityKind.MEDIA to 0, ActivityKind.NOTIFICATION to 12))
+        assertEquals(0, policies.collapseSecondsFor(ActivityKind.MEDIA))
+        assertEquals(12, policies.collapseSecondsFor(ActivityKind.NOTIFICATION))
+        assertEquals(defaults.autoCollapseSeconds, policies.collapseSecondsFor(ActivityKind.TIMER))
+        val bounded = defaults.copy(autoCollapseSeconds = 900, collapseOverrides = mapOf(ActivityKind.MEDIA to -4))
+        assertEquals(0, bounded.collapseSecondsFor(ActivityKind.MEDIA))
+        assertEquals(600, bounded.collapseSecondsFor(ActivityKind.TIMER))
+        assertEquals("Screen recording", ActivityKind.SCREEN_RECORDING.label)
     }
 }

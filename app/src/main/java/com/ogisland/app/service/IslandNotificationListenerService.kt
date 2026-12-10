@@ -10,6 +10,7 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.ogisland.app.core.ActivityCoordinator
 import com.ogisland.app.core.ActivityHistoryStore
+import com.ogisland.app.core.DownloadManagerActivityMonitor
 import com.ogisland.app.core.MediaSessionMonitor
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.IslandActivity
@@ -127,8 +128,12 @@ class IslandNotificationListenerService : NotificationListenerService() {
             ?.toString()
             .orEmpty()
             .trim()
+        if (DownloadManagerActivityMonitor.isOwnDownloadNotification(this, packageName, title, text)) {
+            ActivityCoordinator.remove(notificationActivityId(sbn.key))
+            return
+        }
         val category = notification.category.orEmpty().lowercase()
-        val kind = classify(category, title, text, notification)
+        val kind = classify(category, title, text, notification, packageName)
         val progressMax = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
         val progressValue = extras.getInt(Notification.EXTRA_PROGRESS, 0)
         val progress = if (progressMax > 0) (progressValue.toFloat() / progressMax).coerceIn(0f, 1f) else null
@@ -196,12 +201,16 @@ class IslandNotificationListenerService : NotificationListenerService() {
             }.getOrDefault(packageName.substringAfterLast('.'))
     }
 
-    private fun classify(category: String, title: String, text: String, notification: Notification): ActivityKind {
+    private fun classify(category: String, title: String, text: String, notification: Notification, packageName: String): ActivityKind {
         val content = "$title $text".lowercase()
+        val mapsNavigation = packageName == "com.google.android.apps.maps" &&
+            listOf("turn", "destination", "arrive", "continue", "navigation", "kilometres", "meters").any(content::contains)
+        val screenRecording = listOf("screen recording", "screen recorder", "screen is being recorded", "recording screen").any(content::contains)
         return when {
             category == "call" -> ActivityKind.CALL
             category == "missed_call" -> ActivityKind.ALERT
-            category == "navigation" || category == "transport" -> ActivityKind.NAVIGATION
+            screenRecording -> ActivityKind.SCREEN_RECORDING
+            category == "navigation" || category == "transport" || mapsNavigation -> ActivityKind.NAVIGATION
             category == "progress" && ("transfer" in content || "sharing" in content || "nearby" in content) -> ActivityKind.FILE_TRANSFER
             category == "progress" || "download" in content -> ActivityKind.DOWNLOAD
             "file transfer" in content || "transferring file" in content -> ActivityKind.FILE_TRANSFER

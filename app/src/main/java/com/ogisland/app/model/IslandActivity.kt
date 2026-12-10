@@ -17,9 +17,10 @@ enum class ActivityKind(
     STOPWATCH("Stopwatch", 5, 0xFF8BE9FF.toInt(), PixelStyle.EQUALIZER),
     FILE_TRANSFER("Transfer", 6, 0xFF72E2C3.toInt(), PixelStyle.WATERFALL),
     DOWNLOAD("Download", 7, 0xFF77D6FF.toInt(), PixelStyle.WATERFALL),
-    BLUETOOTH("Bluetooth", 8, 0xFF789BFF.toInt(), PixelStyle.ORBIT),
-    NOTIFICATION("Notification", 9, 0xFFB4A0FF.toInt(), PixelStyle.MORPHING),
-    CHARGING("Charging", 10, 0xFF70E7B6.toInt(), PixelStyle.MORPHING),
+    SCREEN_RECORDING("Screen recording", 8, 0xFFFF7694.toInt(), PixelStyle.WAVE),
+    BLUETOOTH("Bluetooth", 9, 0xFF789BFF.toInt(), PixelStyle.ORBIT),
+    NOTIFICATION("Notification", 10, 0xFFB4A0FF.toInt(), PixelStyle.MORPHING),
+    CHARGING("Charging", 11, 0xFF70E7B6.toInt(), PixelStyle.MORPHING),
 }
 
 data class NotificationInputAction(
@@ -55,6 +56,7 @@ data class IslandActivity(
     val progress: Float? = null,
     val positionMs: Long? = null,
     val durationMs: Long? = null,
+    val downloadId: Long? = null,
     val isPlaying: Boolean = false,
     val mediaActions: Long = 0L,
     val isPersistent: Boolean = false,

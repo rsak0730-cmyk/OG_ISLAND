@@ -84,8 +84,20 @@ object ActivityActionDispatcher {
                 Action.NAMED_ACTION -> notificationAction(activity, NotificationAction.NAMED(namedAction.orEmpty()))
                 else -> false
             }
+            ActivityKind.DOWNLOAD -> if (activity.downloadId != null) {
+                when (action) {
+                    Action.OPEN -> DownloadManagerActivityMonitor.open(context, activity.downloadId)
+                    Action.DISMISS, Action.CANCEL -> DownloadManagerActivityMonitor.cancelOrDismiss(context, activity.downloadId)
+                    else -> false
+                }
+            } else when (action) {
+                Action.OPEN -> if (activity.notificationKey != null) notificationAction(activity, NotificationAction.OPEN) else openPackage(context, activity.sourcePackage)
+                Action.DISMISS, Action.CANCEL -> notificationAction(activity, NotificationAction.DISMISS)
+                Action.NAMED_ACTION -> notificationAction(activity, NotificationAction.NAMED(namedAction.orEmpty()))
+                else -> false
+            }
             ActivityKind.ALERT, ActivityKind.NAVIGATION, ActivityKind.FILE_TRANSFER,
-            ActivityKind.DOWNLOAD, ActivityKind.NOTIFICATION -> when (action) {
+            ActivityKind.SCREEN_RECORDING, ActivityKind.NOTIFICATION -> when (action) {
                 Action.OPEN -> if (activity.notificationKey != null) notificationAction(activity, NotificationAction.OPEN) else openPackage(context, activity.sourcePackage)
                 Action.DISMISS, Action.CANCEL -> notificationAction(activity, NotificationAction.DISMISS)
                 Action.NAMED_ACTION -> notificationAction(activity, NotificationAction.NAMED(namedAction.orEmpty()))

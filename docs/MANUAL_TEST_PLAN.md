@@ -24,9 +24,14 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 | 18 | Switch all themes, border/glass finishes and animation-quality choices | Each finish renders distinctly; local setting persists and frame pacing changes without controls disappearing |
 | 19 | Change each gesture mapping in Studio | Tap, double tap, long press, horizontal and vertical swipe use the selected action; preset save/load preserves those choices |
 | 20 | Enable activity history; start/update/end activities; disable and clear it | Only opt-in titles/event types and timestamps are stored locally; message bodies are never recorded; disable/clear removes future/history entries as expected |
-| 21 | Let an expanded non-persistent activity idle | Collapse delay follows selected setting and resets on interaction; call/navigation do not auto-collapse |
-| 22 | Lock/unlock, screen off/on, process recreation, display rotation | Expensive frames pause on screen off; window reattaches and cutout alignment is recalculated |
-| 23 | Run continuously for 60 minutes with repeated notification/media changes | No crash, duplicate listener/window, leak, battery runaway or stale notification entry |
+| 21 | Set a global auto-collapse delay and per-kind overrides; expand notification, media, timer and download activities | Each type uses its override or inherits the global value; 0 disables collapse, values clamp to 0–600 seconds, interaction restarts the delay; calls/navigation stay persistent |
+| 22 | Save, load, export, import, replace and delete a preset in Studio | Settings round-trip through a versioned JSON document; imported values are bounded; delete removes only the chosen local preset; canceling the document picker leaves data unchanged |
+| 23 | Enter a destination and choose Open navigation | Google Maps opens the requested destination when installed; otherwise Android shows a geo chooser; turn-by-turn details appear only if Maps publishes a notification |
+| 24 | Enter a controlled HTTPS file URL; inspect progress, cancel, finish, open and dismiss | Android DownloadManager handles the request; the dedicated pill tracks the OG Island-enqueued ID and does not duplicate a matching system download notification while tracked; active cancellation stops the job; opening works for a completed file; dismissing a completed pill leaves the file intact |
+| 25 | Try blank, malformed, `file:`, `http:` and other unsupported-protocol download URLs | No request is enqueued; the UI explains that HTTPS is required |
+| 26 | Start and stop Android's screen recorder with notification access enabled | A screen-recording pill appears only if Android/source software publishes an observable notification; OG Island does not initiate capture or request MediaProjection |
+| 27 | Lock/unlock, screen off/on, process recreation, display rotation | Expensive frames pause on screen off; window reattaches and cutout alignment is recalculated; tracked DownloadManager IDs restore while the island service runs |
+| 28 | Run continuously for 60 minutes with repeated notification/media changes | No crash, duplicate listener/window, leak, battery runaway or stale notification entry |
 
 ## Automated checks available in repository
 
