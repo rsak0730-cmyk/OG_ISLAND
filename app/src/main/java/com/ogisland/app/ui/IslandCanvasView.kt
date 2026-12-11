@@ -322,11 +322,23 @@ class IslandCanvasView @JvmOverloads constructor(
         actionHits.clear()
         miniHits.clear()
         progressHit = null
+
+        // Keep the physical display cutout visibly clear. The pill body wraps around it
+        // instead of painting a solid capsule over the camera or drawing text through it.
+        val cameraSave = canvas.save()
+        cameraCutoutBounds?.takeIf { RectF.intersects(it, shape) }?.let { cutout ->
+            val cameraMask = RectF(cutout).apply { inset(-dp(1.5f), -dp(1.5f)) }
+            val cameraPath = Path().apply {
+                addRoundRect(cameraMask, cameraMask.width() / 2f, cameraMask.height() / 2f, Path.Direction.CW)
+            }
+            canvas.clipOutPath(cameraPath)
+        }
         drawGlass(canvas, shape, radius, current)
         drawBorder(canvas, shape, radius)
         if (morph < 0.82f) drawCompactContent(canvas, shape, current, (1f - morph / 0.82f).coerceIn(0f, 1f))
         if (morph > 0.08f) drawExpandedContent(canvas, shape, current, ((morph - 0.08f) / 0.92f).coerceIn(0f, 1f))
         if (dragHover) drawDragHint(canvas, shape, radius)
+        canvas.restoreToCount(cameraSave)
         if (config.miniPillsEnabled) drawMiniPills(canvas, shape.bottom + dp(MINI_TOP_GAP_DP), morph > 0.25f, shape.centerX())
         if (previewMode && activities.isEmpty()) drawPreviewLabel(canvas, shape)
     }
@@ -630,24 +642,45 @@ class IslandCanvasView @JvmOverloads constructor(
         }
 
         val iconSize = dp(19f)
-        val iconBounds = RectF(rect.left + dp(12f), centerY - iconSize / 2f, rect.left + dp(12f) + iconSize, centerY + iconSize / 2f)
-        drawActivityIcon(canvas, iconBounds, item, alphaValue)
-        val textLeft = iconBounds.right + dp(8f)
-        val progressWidth = item.progress?.let { dp(25f) } ?: 0f
-        val textRight = rect.right - dp(13f) - progressWidth
-        val available = (textRight - textLeft).coerceAtLeast(dp(24f))
+        val cutout = cameraCutoutBounds?.takeIf { RectF.intersects(it, rect) }
         val label = if (item.kind == ActivityKind.MEDIA) item.title else when (item.kind) {
             ActivityKind.TIMER, ActivityKind.STOPWATCH, ActivityKind.CHARGING -> item.detail.ifBlank { item.title }
             else -> item.title
         }
-        drawLabel(canvas, label, textLeft, centerY + dp(4f), 11f, withAlpha(Color.WHITE, alphaValue), true, available)
-        if (item.progress != null) {
-            val x = rect.right - dp(13f)
-            paint.color = withAlpha(item.kind.accent, alphaValue)
-            canvas.drawCircle(x, centerY, dp(2.5f), paint)
-        } else if (item.kind == ActivityKind.MEDIA || item.kind == ActivityKind.CALL) {
-            val matrixBounds = RectF(rect.right - dp(45f), centerY - dp(11f), rect.right - dp(12f), centerY + dp(11f))
-            drawPixelMatrixAvoidingCamera(canvas, matrixBounds, item.kind.pixelStyle, phase(), item.kind.accent, alpha * 0.9f)
+
+        if (cutout != null) {
+            // Reserve the camera as the visual centre. Place the compact activity content
+            // entirely in the wider side lane so labels never cross the lens/notch.
+            val sidePadding = dp(9f)
+            val leftSpace = (cutout.left - rect.left - sidePadding * 2f).coerceAtLeast(0f)
+            val rightSpace = (rect.right - cutout.right - sidePadding * 2f).coerceAtLeast(0f)
+            val useLeftLane = leftSpace >= rightSpace
+            val laneLeft = if (useLeftLane) rect.left + sidePadding else cutout.right + sidePadding
+            val laneRight = if (useLeftLane) cutout.left - sidePadding else rect.right - sidePadding
+            val laneWidth = (laneRight - laneLeft).coerceAtLeast(0f)
+            val iconBounds = RectF(laneLeft, centerY - iconSize / 2f, laneLeft + iconSize, centerY + iconSize / 2f)
+            if (laneWidth >= iconSize + dp(8f)) drawActivityIcon(canvas, iconBounds, item, alphaValue)
+            val textLeft = iconBounds.right + dp(6f)
+            val available = (laneRight - textLeft).coerceAtLeast(0f)
+            if (available >= dp(18f)) {
+                drawLabel(canvas, label, textLeft, centerY + dp(4f), 10f, withAlpha(Color.WHITE, alphaValue), true, available)
+            }
+        } else {
+            val iconBounds = RectF(rect.left + dp(12f), centerY - iconSize / 2f, rect.left + dp(12f) + iconSize, centerY + iconSize / 2f)
+            drawActivityIcon(canvas, iconBounds, item, alphaValue)
+            val textLeft = iconBounds.right + dp(8f)
+            val progressWidth = item.progress?.let { dp(25f) } ?: 0f
+            val textRight = rect.right - dp(13f) - progressWidth
+            val available = (textRight - textLeft).coerceAtLeast(dp(24f))
+            drawLabel(canvas, label, textLeft, centerY + dp(4f), 11f, withAlpha(Color.WHITE, alphaValue), true, available)
+            if (item.progress != null) {
+                val x = rect.right - dp(13f)
+                paint.color = withAlpha(item.kind.accent, alphaValue)
+                canvas.drawCircle(x, centerY, dp(2.5f), paint)
+            } else if (item.kind == ActivityKind.MEDIA || item.kind == ActivityKind.CALL) {
+                val matrixBounds = RectF(rect.right - dp(45f), centerY - dp(11f), rect.right - dp(12f), centerY + dp(11f))
+                drawPixelMatrixAvoidingCamera(canvas, matrixBounds, item.kind.pixelStyle, phase(), item.kind.accent, alpha * 0.9f)
+            }
         }
     }
 
