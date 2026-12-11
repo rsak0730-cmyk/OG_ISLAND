@@ -1,6 +1,6 @@
 # Manual verification plan
 
-Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G / One UI. Record OS build, screen density, permission state and result for every run. CI is configured for structural checks, unit tests, lint and debug assembly, but no CI run has validated these current edits and no physical-device results are claimed.
+Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G / One UI. Record OS build, screen density, permission state and result for every run. GitHub Actions [run 48739829050](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48739829050) passed structural checks, unit tests, lint and debug APK assembly for this commit; no emulator or physical-device result is claimed.
 
 | # | Scenario | Expected result |
 | --- | --- | --- |
