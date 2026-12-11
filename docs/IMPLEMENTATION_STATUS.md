@@ -48,3 +48,11 @@ OG Island is a native Android debug implementation, not a signed release or a cl
 The earlier GitHub Actions [run 48568672275](https://github.com/rsak0730-cmyk/OG_ISLAND/actions/runs/48568672275) passed tests and the debug build for baseline commit `d3258176c9e4ec39a9f1074433a241d22a269e07`, but predates the current follow-up edits and does not verify them. The branch workflow runs the structural check, unit tests, Android lint and debug build; none replace emulator testing or physical-device validation.
 
 `python3 tools/verify_project.py` is a structural XML/project check only. It does not run lint or verify device behavior. See the [manual test plan](MANUAL_TEST_PLAN.md) for device scenarios and the [privacy document](PRIVACY_AND_PERMISSIONS.md) for local data handling.
+
+
+## Camera-attached rendering correction
+
+- The live Canvas and Studio preview now leave the detected display-cutout area transparent, so the physical camera remains visible within the surrounding pill.
+- Compact activity icon/text content is laid out in the available side lane instead of being drawn across the camera cutout.
+- The camera-side extension is 24 dp per side, while the user's configured pill width range remains unchanged (136–300 dp).
+- Device cutout detection and overlay placement still depend on the device/firmware exposing accurate `DisplayCutout` bounds; verify on the target Galaxy A14 5G.
