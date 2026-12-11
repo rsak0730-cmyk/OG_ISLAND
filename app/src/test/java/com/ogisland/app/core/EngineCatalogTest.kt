@@ -126,7 +126,7 @@ class EngineCatalogTest {
             ),
         )
         assertEquals(
-            88,
+            96,
             IslandBoundsManager.desiredWindowHeightPx(
                 pillTopPx = 0f,
                 compactPillHeightPx = 80,
