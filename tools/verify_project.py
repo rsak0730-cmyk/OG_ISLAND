@@ -48,8 +48,22 @@ def main() -> int:
     require(recording_provider.attrib.get(ANDROID + "authorities") == "${applicationId}.recordings", "Recording provider authority must follow the installed application ID")
 
     gradle = (ROOT / "app/build.gradle.kts").read_text()
-    for text in ('compileSdk = 35', 'minSdk = 26', 'targetSdk = 35', 'versionName = "1.0.0"'):
+    for text in (
+        'compileSdk = 35',
+        'minSdk = 26',
+        'targetSdk = 35',
+        'versionName = "1.0.0"',
+        'sourceCompatibility = JavaVersion.VERSION_17',
+        'targetCompatibility = JavaVersion.VERSION_17',
+        'jvmTarget = "17"',
+    ):
         require(text in gradle, f"Missing expected Gradle setting: {text}")
+    root_gradle = (ROOT / "build.gradle.kts").read_text()
+    for plugin in (
+        'id("com.android.application") version "8.9.2"',
+        'id("org.jetbrains.kotlin.android") version "2.1.20"',
+    ):
+        require(plugin in root_gradle, f"Unexpected or missing Android build plugin version: {plugin}")
 
     source = list((ROOT / "app/src/main/java").rglob("*.kt"))
     require(len(source) >= 10, "Expected modular Kotlin application sources")
