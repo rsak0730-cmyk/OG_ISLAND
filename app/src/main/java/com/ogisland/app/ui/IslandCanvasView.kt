@@ -91,6 +91,9 @@ class IslandCanvasView @JvmOverloads constructor(
     private var heightChangeListener: (() -> Unit)? = null
     private var accessibilityAnnouncement = "Camera-aligned Dynamic Island"
     private var cameraCutoutBounds: RectF? = null
+    private var cameraPillCenterXPx: Float? = null
+    private var previewPillTopPx: Float? = null
+    private var previewRenderScale = 1f
     private val actionHits = ArrayList<ActionHit>(4)
     private val miniHits = LinkedHashMap<String, RectF>()
     private var progressHit: RectF? = null
@@ -136,8 +139,34 @@ class IslandCanvasView @JvmOverloads constructor(
     }
 
     /** Stores cutout coordinates relative to this overlay window in physical pixels. */
-    fun setCameraGeometry(cutoutBounds: Rect?) {
+    fun setCameraGeometry(cutoutBounds: Rect?, pillCenterXPx: Float? = null) {
         cameraCutoutBounds = cutoutBounds?.let { RectF(it) }
+        cameraPillCenterXPx = pillCenterXPx
+        previewPillTopPx = null
+        previewRenderScale = 1f
+        requestLayout()
+        invalidate()
+    }
+
+    /**
+     * Maps the same display-space cutout and overlay placement into the Studio's scaled viewport.
+     * All dp/sp drawing is scaled with this transform so preview proportions match the device.
+     */
+    fun setPreviewGeometry(
+        cutoutBounds: RectF?,
+        pillCenterXPx: Float,
+        pillTopPx: Float,
+        displayScale: Float,
+    ) {
+        val scale = displayScale.coerceIn(0.05f, 1f)
+        val bounds = cutoutBounds?.let(::RectF)
+        if (cameraCutoutBounds == bounds && cameraPillCenterXPx == pillCenterXPx &&
+            previewPillTopPx == pillTopPx && previewRenderScale == scale
+        ) return
+        cameraCutoutBounds = bounds
+        cameraPillCenterXPx = pillCenterXPx
+        previewPillTopPx = pillTopPx
+        previewRenderScale = scale
         requestLayout()
         invalidate()
     }
@@ -205,7 +234,9 @@ class IslandCanvasView @JvmOverloads constructor(
         return min(cameraAwareWidth, availableWidth)
     }
 
-    private fun pillTopInsetPx(): Float = if (previewMode) dp(TOP_INSET_DP) else 0f
+    private fun pillTopInsetPx(): Float = if (previewMode) previewPillTopPx ?: dp(TOP_INSET_DP) else 0f
+
+    private fun pillCenterX(): Float = cameraPillCenterXPx ?: width / 2f
 
     private fun expandedContentOffsetPx(): Float {
         val cutoutBottom = cameraCutoutBounds?.bottom ?: return 0f
@@ -273,9 +304,16 @@ class IslandCanvasView @JvmOverloads constructor(
         val compactWidth = compactPillWidthPx()
         val expandedAvailableWidth = (width.toFloat() - dp(8f)).coerceAtLeast(1f).coerceAtMost(width.toFloat())
         val expandedWidth = max(compactWidth, min(expandedAvailableWidth, dp(EXPANDED_PANEL_WIDTH_DP)))
-        val shapeWidth = compactWidth + (expandedWidth - compactWidth) * morph.coerceIn(0f, 1f)
+        val morphProgress = morph.coerceIn(0f, 1f)
+        val shapeWidth = compactWidth + (expandedWidth - compactWidth) * morphProgress
         val top = pillTopInsetPx()
-        val shape = RectF(width / 2f - shapeWidth / 2f, top, width / 2f + shapeWidth / 2f, top + shapeHeight)
+        val centerX = pillCenterX()
+        val expandedCenterX = centerX.coerceIn(
+            expandedWidth / 2f + dp(4f),
+            width - expandedWidth / 2f - dp(4f),
+        )
+        val shapeCenterX = centerX + (expandedCenterX - centerX) * morphProgress
+        val shape = RectF(shapeCenterX - shapeWidth / 2f, top, shapeCenterX + shapeWidth / 2f, top + shapeHeight)
         val configuredRadius = dp(config.cornerRadiusDp.toFloat())
         val cutoutGrowth = (compactHeight - dp(config.heightDp.toFloat())).coerceAtLeast(0f)
         val compactRadius = if (cutoutGrowth > 0f) max(configuredRadius, compactHeight / 2f) else configuredRadius
@@ -289,7 +327,7 @@ class IslandCanvasView @JvmOverloads constructor(
         if (morph < 0.82f) drawCompactContent(canvas, shape, current, (1f - morph / 0.82f).coerceIn(0f, 1f))
         if (morph > 0.08f) drawExpandedContent(canvas, shape, current, ((morph - 0.08f) / 0.92f).coerceIn(0f, 1f))
         if (dragHover) drawDragHint(canvas, shape, radius)
-        if (config.miniPillsEnabled) drawMiniPills(canvas, shape.bottom + dp(MINI_TOP_GAP_DP), morph > 0.25f)
+        if (config.miniPillsEnabled) drawMiniPills(canvas, shape.bottom + dp(MINI_TOP_GAP_DP), morph > 0.25f, shape.centerX())
         if (previewMode && activities.isEmpty()) drawPreviewLabel(canvas, shape)
     }
 
@@ -427,15 +465,39 @@ class IslandCanvasView @JvmOverloads constructor(
         val primary = config.primaryColor
         val secondary = config.secondaryColor
         val glow = config.glowColor
+        val violet = 0xFF9D72FF.toInt()
         val breath = 0.48f + 0.52f * kotlin.math.sin(now * 1.7f).toFloat().let { (it + 1f) * 0.5f }
         val borderAlpha = (138 + (90 * config.glowIntensity * breath)).toInt().coerceIn(0, 255)
 
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = dp(config.borderWidthDp)
         paint.strokeJoin = Paint.Join.ROUND
         paint.strokeCap = Paint.Cap.ROUND
-        paint.color = withAlpha(primary, (68 + 70 * config.glowIntensity).toInt())
+        paint.strokeWidth = dp(config.borderWidthDp + 3f)
+        paint.color = withAlpha(blend(glow, violet, 0.34f), (7 + 25 * config.glowIntensity * breath).toInt())
         canvas.drawPath(basePath, paint)
+        paint.strokeWidth = dp(config.borderWidthDp)
+        if (style == BorderStyle.NEON_SWIMMER) {
+            val gradient = SweepGradient(
+                rect.centerX(),
+                rect.centerY(),
+                intArrayOf(
+                    withAlpha(primary, borderAlpha),
+                    withAlpha(secondary, borderAlpha),
+                    withAlpha(violet, (borderAlpha * 0.78f).toInt()),
+                    withAlpha(secondary, borderAlpha),
+                    withAlpha(primary, borderAlpha),
+                ),
+                null,
+            )
+            matrix.setRotate(phase * 360f, rect.centerX(), rect.centerY())
+            gradient.setLocalMatrix(matrix)
+            paint.shader = gradient
+            canvas.drawPath(basePath, paint)
+            paint.shader = null
+        } else {
+            paint.color = withAlpha(primary, (68 + 70 * config.glowIntensity).toInt())
+            canvas.drawPath(basePath, paint)
+        }
 
         when (style) {
             BorderStyle.BREATHING_GLOW -> {
@@ -546,12 +608,23 @@ class IslandCanvasView @JvmOverloads constructor(
         val alphaValue = (alpha * 255).toInt()
         if (item == null) {
             if (config.idlePixelsEnabled) {
-                val grid = RectF(rect.centerX() - dp(28f), centerY - dp(12f), rect.centerX() + dp(20f), centerY + dp(12f))
-                PixelMatrixEngine.draw(canvas, grid, config.pixelStyle, phase(), config.primaryColor, alpha)
-                paint.color = withAlpha(config.glowColor, alphaValue)
-                canvas.drawCircle(rect.centerX() + dp(47f), centerY, dp(2f + 1.2f * abs(kotlin.math.sin(phase() * 2f * Math.PI).toFloat())), paint)
+                drawIdlePixelBars(canvas, rect, centerY, alpha)
+                val cutout = cameraCutoutBounds
+                val rightPulse = cutout?.right?.plus(dp(11f)) ?: rect.centerX() + dp(47f)
+                val leftPulse = cutout?.left?.minus(dp(11f)) ?: rect.centerX() + dp(47f)
+                val pulseInset = dp(5f)
+                val pulseX = if (rightPulse <= rect.right - pulseInset) rightPulse else leftPulse
+                if (pulseX in (rect.left + pulseInset)..(rect.right - pulseInset)) {
+                    paint.color = withAlpha(config.glowColor, alphaValue)
+                    canvas.drawCircle(pulseX, centerY, dp(2f + 1.2f * abs(kotlin.math.sin(phase() * 2f * Math.PI).toFloat())), paint)
+                }
             } else {
+                val save = canvas.save()
+                cameraCutoutBounds?.let { cutout ->
+                    canvas.clipOutRect(RectF(cutout).apply { inset(-dp(3f), -dp(3f)) })
+                }
                 drawLabel(canvas, "OG ISLAND", rect.centerX(), centerY + dp(4f), 10f, Color.WHITE, true, rect.width() - dp(28f))
+                canvas.restoreToCount(save)
             }
             return
         }
@@ -574,8 +647,67 @@ class IslandCanvasView @JvmOverloads constructor(
             canvas.drawCircle(x, centerY, dp(2.5f), paint)
         } else if (item.kind == ActivityKind.MEDIA || item.kind == ActivityKind.CALL) {
             val matrixBounds = RectF(rect.right - dp(45f), centerY - dp(11f), rect.right - dp(12f), centerY + dp(11f))
-            PixelMatrixEngine.draw(canvas, matrixBounds, item.kind.pixelStyle, phase(), item.kind.accent, alpha * 0.9f)
+            drawPixelMatrixAvoidingCamera(canvas, matrixBounds, item.kind.pixelStyle, phase(), item.kind.accent, alpha * 0.9f)
         }
+    }
+
+    private fun drawIdlePixelBars(canvas: Canvas, rect: RectF, centerY: Float, alpha: Float) {
+        val cutout = cameraCutoutBounds?.takeIf { RectF.intersects(it, rect) }
+        if (cutout == null) {
+            val grid = RectF(rect.centerX() - dp(28f), centerY - dp(12f), rect.centerX() + dp(20f), centerY + dp(12f))
+            PixelMatrixEngine.draw(canvas, grid, config.pixelStyle, phase(), config.primaryColor, alpha)
+            return
+        }
+
+        val edgePadding = dp(8f)
+        val cameraGap = dp(4f)
+        val gridTop = centerY - dp(11f)
+        val gridBottom = centerY + dp(11f)
+        val leftStart = rect.left + edgePadding
+        val leftEnd = (cutout.left - cameraGap).coerceAtMost(rect.right - edgePadding)
+        val rightStart = (cutout.right + cameraGap).coerceAtLeast(rect.left + edgePadding)
+        val rightEnd = rect.right - edgePadding
+        val minimumGridWidth = dp(14f)
+
+        if (leftEnd - leftStart >= minimumGridWidth) {
+            PixelMatrixEngine.draw(
+                canvas,
+                RectF(leftStart, gridTop, leftEnd, gridBottom),
+                config.pixelStyle,
+                phase(),
+                config.primaryColor,
+                alpha,
+            )
+        }
+        if (rightEnd - rightStart >= minimumGridWidth) {
+            PixelMatrixEngine.draw(
+                canvas,
+                RectF(rightStart, gridTop, rightEnd, gridBottom),
+                config.pixelStyle,
+                (phase() + 0.48f) % 1f,
+                config.primaryColor,
+                alpha,
+            )
+        }
+    }
+
+    private fun drawPixelMatrixAvoidingCamera(
+        canvas: Canvas,
+        bounds: RectF,
+        style: PixelStyle,
+        phase: Float,
+        color: Int,
+        intensity: Float,
+    ) {
+        val cutout = cameraCutoutBounds
+        if (cutout == null || !RectF.intersects(bounds, cutout)) {
+            PixelMatrixEngine.draw(canvas, bounds, style, phase, color, intensity)
+            return
+        }
+        val save = canvas.save()
+        canvas.clipOutRect(RectF(cutout).apply { inset(-dp(2f), -dp(2f)) })
+        PixelMatrixEngine.draw(canvas, bounds, style, phase, color, intensity)
+        canvas.restoreToCount(save)
     }
 
     private fun drawExpandedContent(canvas: Canvas, rect: RectF, item: IslandActivity?, alpha: Float) {
@@ -832,7 +964,7 @@ class IslandCanvasView @JvmOverloads constructor(
         actionHits += hit
     }
 
-    private fun drawMiniPills(canvas: Canvas, top: Float, expandedLayout: Boolean) {
+    private fun drawMiniPills(canvas: Canvas, top: Float, expandedLayout: Boolean, centerX: Float) {
         val totalCount = miniItems().size
         val capacity = if (expandedLayout) 6 else 3
         val visibleLimit = if (totalCount > capacity) capacity - 1 else capacity
@@ -847,7 +979,7 @@ class IslandCanvasView @JvmOverloads constructor(
         for (index in 0 until cellCount) {
             val row = index / columns
             val col = index % columns
-            val left = width / 2f - (chipWidth * columns + gap * (columns - 1)) / 2f + col * (chipWidth + gap)
+            val left = centerX - (chipWidth * columns + gap * (columns - 1)) / 2f + col * (chipWidth + gap)
             val y = top + row * dp(MINI_HEIGHT_DP + MINI_ROW_GAP_DP)
             val rect = RectF(left, y, left + chipWidth, y + dp(MINI_HEIGHT_DP))
             val item = items.getOrNull(index)
@@ -959,7 +1091,7 @@ class IslandCanvasView @JvmOverloads constructor(
         paint.style = Paint.Style.FILL
         paint.shader = null
         paint.color = color
-        paint.textSize = textSp * scaledDensity
+        paint.textSize = textSp * scaledDensity * previewRenderScale
         paint.typeface = if (bold) android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         else android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
         val display = TextUtils.ellipsize(text, android.text.TextPaint(paint), maxWidth, TextUtils.TruncateAt.END).toString()
@@ -1030,6 +1162,7 @@ class IslandCanvasView @JvmOverloads constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (previewMode) return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 downX = event.x
@@ -1230,7 +1363,7 @@ class IslandCanvasView @JvmOverloads constructor(
         return super.onDragEvent(event)
     }
 
-    private fun dp(value: Float): Float = value * density
+    private fun dp(value: Float): Float = value * density * previewRenderScale
 
     private fun withAlpha(color: Int, alpha: Int): Int = (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
 

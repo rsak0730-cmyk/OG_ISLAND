@@ -12,7 +12,6 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.PixelFormat
-import android.graphics.Rect
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
@@ -31,8 +30,6 @@ import com.ogisland.app.core.StopwatchEngine
 import com.ogisland.app.core.TimerEngine
 import com.ogisland.app.ui.IslandCanvasView
 import com.ogisland.app.ui.MainActivity
-import kotlin.math.max
-import kotlin.math.min
 
 /** Owns exactly one system overlay and coordinates all activity sources in one foreground service. */
 class IslandOverlayService : Service(), ComponentCallbacks2 {
@@ -54,9 +51,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
     private var downloadMonitor: DownloadManagerActivityMonitor? = null
     private var screenReceiverRegistered = false
     private var overlayAdded = false
-    private var legacyCutoutBounds: Rect? = null
-    private var legacyCutoutScreenWidthPx = 0
-    private var legacyCutoutScreenHeightPx = 0
+    private var lastDisplayPosition: CameraCutoutManager.Position? = null
 
     private val observer = object : ActivityCoordinator.Observer {
         override fun onActivitiesChanged(activities: List<com.ogisland.app.model.IslandActivity>) {
@@ -162,9 +157,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
         overlayAdded = false
         islandView = null
         layoutParams = null
-        legacyCutoutBounds = null
-        legacyCutoutScreenWidthPx = 0
-        legacyCutoutScreenHeightPx = 0
+        lastDisplayPosition = null
         IslandRuntime.setEnabled(this, false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
@@ -176,8 +169,9 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
         view.setActivities(ActivityCoordinator.snapshot())
         view.setHeightChangeListener { updateOverlayGeometry() }
         val display = CameraCutoutManager.resolve(this)
+        val placement = CameraCutoutManager.resolveOverlayPlacement(display, settings.snapshot(), resources.displayMetrics.density)
         val params = WindowManager.LayoutParams(
-            windowWidthPx(display.screenWidthPx, resources.displayMetrics.density, display.cutoutBounds?.width() ?: 0),
+            placement.windowWidthPx,
             view.desiredWindowHeightPx(),
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -198,26 +192,15 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
             }
             title = "OG Island"
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             view.setOnApplyWindowInsetsListener { target, insets ->
-                if (insets.displayCutout != null) {
-                    target.post {
-                        if (overlayAdded && islandView === target) {
-                            val cutoutDisplay = resolveDisplayPosition(target, insets)
-                            val bounds = cutoutDisplay.cutoutBounds
-                            val changed = bounds != null && (
-                                bounds != legacyCutoutBounds ||
-                                    cutoutDisplay.screenWidthPx != legacyCutoutScreenWidthPx ||
-                                    cutoutDisplay.screenHeightPx != legacyCutoutScreenHeightPx
-                                )
-                            if (changed) {
-                                placeAroundCamera(target, params, cutoutDisplay, settings.snapshot())
-                                params.height = target.desiredWindowHeightPx()
-                                legacyCutoutBounds = Rect(bounds!!)
-                                legacyCutoutScreenWidthPx = cutoutDisplay.screenWidthPx
-                                legacyCutoutScreenHeightPx = cutoutDisplay.screenHeightPx
-                                runCatching { windowManager.updateViewLayout(target, params) }
-                            }
+                target.post {
+                    if (overlayAdded && islandView === target) {
+                        val resolved = resolveDisplayPosition(target, insets)
+                        if (resolved != lastDisplayPosition) {
+                            placeAroundCamera(target, params, resolved, settings.snapshot())
+                            params.height = target.desiredWindowHeightPx()
+                            runCatching { windowManager.updateViewLayout(target, params) }
                         }
                     }
                 }
@@ -267,7 +250,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
         view: IslandCanvasView,
         rootInsets: WindowInsets? = null,
     ): CameraCutoutManager.Position {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val origin = IntArray(2)
             view.getLocationOnScreen(origin)
             return CameraCutoutManager.resolve(
@@ -286,35 +269,13 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
         display: CameraCutoutManager.Position,
         config: com.ogisland.app.core.IslandConfig,
     ) {
-        val density = resources.displayMetrics.density
-        params.width = windowWidthPx(display.screenWidthPx, density, display.cutoutBounds?.width() ?: 0)
-        val requestedX = display.cameraCenterXPx - display.screenWidthPx / 2 + (config.horizontalOffsetDp * density).toInt()
-        val minWindowX = -display.screenWidthPx / 2 + params.width / 2
-        val maxWindowX = display.screenWidthPx / 2 - params.width / 2
-        params.x = requestedX.coerceIn(minWindowX, maxWindowX)
+        val placement = CameraCutoutManager.resolveOverlayPlacement(display, config, resources.displayMetrics.density)
+        params.width = placement.windowWidthPx
+        params.x = placement.windowXFromCenterPx
+        params.y = placement.windowTopPx
         params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-
-        // Resolve cutout coordinates relative to the repositioned overlay so camera and glass
-        // remain one shape, including user calibration offsets and non-centered cutouts.
-        repeat(2) {
-            val compactHeight = view.compactPillHeightPx()
-            val desiredTop = display.cameraCenterYPx - compactHeight / 2 + (config.verticalOffsetDp * density).toInt()
-            val lastVisibleTop = (display.screenHeightPx - compactHeight).coerceAtLeast(0)
-            params.y = desiredTop.coerceIn(0, lastVisibleTop)
-            val windowLeft = display.screenWidthPx / 2 + params.x - params.width / 2
-            val localCutout = display.cutoutBounds?.let { bounds ->
-                android.graphics.Rect(bounds).apply { offset(-windowLeft, -params.y) }
-            }
-            view.setCameraGeometry(localCutout)
-        }
-    }
-
-    private fun windowWidthPx(screenWidthPx: Int, density: Float, cutoutWidthPx: Int): Int {
-        val minWidth = (240f * density).toInt()
-        val available = (screenWidthPx - (16f * density).toInt()).coerceAtLeast(minWidth)
-        val baseWidth = min((360f * density).toInt(), available)
-        val cutoutWidthWithPillMargins = cutoutWidthPx + (44f * density).toInt()
-        return min(screenWidthPx, max(baseWidth, cutoutWidthWithPillMargins)).coerceAtLeast(1)
+        view.setCameraGeometry(placement.cutoutBoundsInWindow, placement.pillCenterXPx)
+        lastDisplayPosition = display
     }
 
     private fun registerScreenReceiver() {

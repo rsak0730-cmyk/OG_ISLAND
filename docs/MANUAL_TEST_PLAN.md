@@ -7,7 +7,7 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 | 1 | Fresh install and launch | Overview opens; permissions are explained, not silently granted |
 | 2 | Deny overlay access | Island service does not leave a window/foreground task running |
 | 3 | Grant overlay access and enable; open Overview and Studio while a notification is active | One pill appears centered over the reported camera cutout without covering the app header; no duplicate on re-enable |
-| 4 | Change width/height/radius/offset in Studio | Preview and live overlay update; compact pixels do not resize the pill |
+| 4 | In Studio, select Deep Ocean Neon and set width 136dp, height 30dp, radius 21dp, border 0.5dp, transparency 55%, and horizontal offset 0dp; then vary each control | Each saved change applies immediately to the live overlay and preview; preview uses the reported device cutout/insets and the same scaled Canvas geometry; cyan/blue/purple border breathes subtly; idle pixel bars sit on both sides of, never over, the cutout |
 | 5 | Tap, double-tap, hold, horizontal/vertical swipes | Defaults expand, open source app, show controls, switch, collapse/expand; configured alternatives take effect |
 | 6 | Expand/collapse animation under repeated taps | No clipping, stale height, extra overlay or broken corner morph |
 | 7 | Start/stop music with notification access | MediaSession title/artwork/play state appears; play/pause/previous/next/seek route to controller |
@@ -32,8 +32,10 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 | 26 | Start screen recording, approve Android's prompt, stop from the island and from the notification/system controls | Video-only capture runs in a foreground service; Stop ends it cleanly; a playable file appears in Overview without microphone audio |
 | 27 | Deny screen-capture consent, then retry; open/share/delete a saved file | Denial starts no capture and preserves prior files; saved MP4 opens in a compatible app, shares through Android's chooser and is removed only after delete confirmation |
 | 28 | Attempt capture of secure/app-protected content and rotate the display while recording | Protected content may be blank/unavailable; rotation must not crash the service; unsupported configurations fail gracefully and do not leave a broken partial file |
-| 29 | Lock/unlock, screen off/on, process recreation, display rotation; reopen Overview with a running timer and stopwatch | Expensive frames pause on screen off; window reattaches and recalibrates; tracked downloads restore with the overlay; timer deadline and stopwatch elapsed state republish after app/service recreation |
+| 29 | Lock/unlock, screen off/on, process recreation, portrait/landscape rotation; reopen Overview and Studio with a running timer and stopwatch | Expensive frames pause on screen off; window and preview re-resolve orientation-specific cutout/insets without restart; tracked downloads restore with the overlay; timer deadline and stopwatch elapsed state republish after app/service recreation |
 | 30 | Run continuously for 60 minutes with repeated notification/media changes | No crash, duplicate listener/window, leak, battery runaway or stale notification entry |
+| 31 | Save non-default Studio theme, dimensions, border, transparency and offsets; force-stop and relaunch | All saved values remain unchanged and the preview/live overlay use the same values; no preferences are reset by migration or startup |
+| 32 | Compare idle and music/call pixel patterns with the camera visible | Pixel bars render around the cutout and are excluded from its reported bounds; camera area remains a clean black-glass surface |
 
 ## Automated checks available in repository
 

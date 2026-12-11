@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.graphics.Color
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -28,6 +29,7 @@ import android.widget.TextView
 import android.widget.Toast
 import com.ogisland.app.core.ActivityCoordinator
 import com.ogisland.app.core.ActivityHistoryStore
+import com.ogisland.app.core.CameraCutoutManager
 import com.ogisland.app.core.AnimationQuality
 import com.ogisland.app.core.DownloadManagerActivityMonitor
 import com.ogisland.app.core.DragShareManager
@@ -45,6 +47,7 @@ import com.ogisland.app.core.StopwatchEngine
 import com.ogisland.app.core.TimerEngine
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.ActivityPresentation
+import com.ogisland.app.model.IslandActivity
 import com.ogisland.app.model.PixelStyle
 import com.ogisland.app.service.IslandOverlayService
 import com.ogisland.app.service.SavedScreenRecording
@@ -59,6 +62,13 @@ class MainActivity : Activity() {
     private var pendingEnable = false
     private var preview: IslandCanvasView? = null
     private var currentRoot: LinearLayout? = null
+    private var previewRootInsets: WindowInsets? = null
+    private var previewObserverRegistered = false
+    private val previewObserver = object : ActivityCoordinator.Observer {
+        override fun onActivitiesChanged(activities: List<IslandActivity>) {
+            preview?.setActivities(activities)
+        }
+    }
     private var pendingPresetExport: String? = null
     private var pendingHistoryExport: String? = null
 
@@ -88,6 +98,11 @@ class MainActivity : Activity() {
             ScreenRecordingService.publishLast(this)
             ScreenRecordingService.consumeLastError()?.let { Toast.makeText(this, it, Toast.LENGTH_LONG).show() }
             if (currentRoot != null) render()
+            if (!previewObserverRegistered) {
+                ActivityCoordinator.observe(previewObserver)
+                previewObserverRegistered = true
+            }
+            updatePreviewCameraGeometry()
         }
     }
 
@@ -158,13 +173,20 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        if (previewObserverRegistered) {
+            ActivityCoordinator.removeObserver(previewObserver)
+            previewObserverRegistered = false
+        }
         preview?.setScreenActive(false)
         super.onPause()
     }
 
     override fun onDestroy() {
+        if (previewObserverRegistered) ActivityCoordinator.removeObserver(previewObserver)
+        previewObserverRegistered = false
         preview = null
         currentRoot = null
+        previewRootInsets = null
         super.onDestroy()
     }
 
@@ -198,6 +220,8 @@ class MainActivity : Activity() {
                 val islandOverlayVisible = IslandOverlayService.isRunning || IslandRuntime.isEnabled(this@MainActivity)
                 val contentTopGap = if (islandOverlayVisible) dp(56) else dp(8)
                 view.setPadding(dp(18), top + contentTopGap, dp(18), bottom + dp(18))
+                previewRootInsets = insets
+                view.post { updatePreviewCameraGeometry() }
                 insets
             }
         }
@@ -254,7 +278,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(7), dp(8), dp(7))
         }
         val canvas = IslandCanvasView(this).apply { setPreviewMode(true) }
-        preview = canvas
+        setPreviewCanvas(canvas)
         previewFrame.addView(canvas, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(110)))
         previewCard.addView(previewFrame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(124)).apply { topMargin = dp(9) })
         parent.addView(primaryButton(if (IslandRuntime.isEnabled(this)) "Turn Dynamic Island off" else "Enable Dynamic Island") {
@@ -421,7 +445,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
         val studioPreview = IslandCanvasView(this).apply { setPreviewMode(true) }
-        preview = studioPreview
+        setPreviewCanvas(studioPreview)
         previewFrame.addView(studioPreview, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(105)))
         previewCard.addView(previewFrame, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(118)).apply { topMargin = dp(10) })
 
@@ -599,9 +623,48 @@ class MainActivity : Activity() {
         builder.setPositiveButton("Done", null).show()
     }
 
+    private fun setPreviewCanvas(canvas: IslandCanvasView) {
+        preview = canvas
+        canvas.setActivities(ActivityCoordinator.snapshot())
+        canvas.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updatePreviewCameraGeometry() }
+        canvas.post { updatePreviewCameraGeometry() }
+    }
+
+    private fun updatePreviewCameraGeometry() {
+        val canvas = preview ?: return
+        if (canvas.width <= 0 || canvas.height <= 0) return
+        val origin = IntArray(2)
+        window.decorView.getLocationOnScreen(origin)
+        val display = CameraCutoutManager.resolve(
+            this,
+            rootInsets = previewRootInsets ?: window.decorView.rootWindowInsets,
+            windowOriginX = origin[0],
+            windowOriginY = origin[1],
+        )
+        val density = resources.displayMetrics.density
+        val placement = CameraCutoutManager.resolveOverlayPlacement(display, settings.snapshot(), density)
+        val scale = canvas.width.toFloat() / display.screenWidthPx.coerceAtLeast(1)
+        val previewCutout = display.cutoutBounds?.let { bounds ->
+            RectF(
+                bounds.left * scale,
+                bounds.top * scale,
+                bounds.right * scale,
+                bounds.bottom * scale,
+            )
+        }
+        val pillCenterOnScreen = placement.windowLeftPx + placement.pillCenterXPx
+        canvas.setPreviewGeometry(
+            cutoutBounds = previewCutout,
+            pillCenterXPx = pillCenterOnScreen * scale,
+            pillTopPx = placement.windowTopPx * scale,
+            displayScale = scale,
+        )
+    }
+
     private fun savePreview(config: IslandConfig) {
         settings.save(config)
         preview?.applySettings()
+        updatePreviewCameraGeometry()
     }
 
     private fun addEnumSpinner(parent: LinearLayout, title: String, labels: List<String>, selected: Int, onSelected: (Int) -> Unit) {
