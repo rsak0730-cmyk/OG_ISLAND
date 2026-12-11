@@ -57,6 +57,34 @@ jobs:
           result=${PIPESTATUS[0]}
           if [ "$result" -ne 0 ]; then
             python3 -c 'import pathlib, re; lines=pathlib.Path("gradle-build.log").read_text(errors="replace").splitlines(); matched=[line for line in lines if re.search(r"(^[ew]: |error:|Compilation error|^> Task .*FAILED|^FAILURE:)", line)]; details=matched[-60:] if matched else lines[-40:]; message=" | ".join(details).replace("%", "%25").replace("\r", "%0D"); print(f"::error title=Build diagnostics::{message}")'
+            python3 - <<'PY'
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          result_dir = pathlib.Path("app/build/test-results/testDebugUnitTest")
+          failures = []
+          for report in sorted(result_dir.glob("TEST-*.xml")):
+              try:
+                  root = ET.parse(report).getroot()
+              except ET.ParseError:
+                  continue
+              for case in root.iter("testcase"):
+                  failure = case.find("failure")
+                  if failure is None:
+                      failure = case.find("error")
+                  if failure is None:
+                      continue
+                  details = (failure.get("message", "") + "\n" + (failure.text or "")).strip()
+                  name = f"{case.get('classname', report.stem)}::{case.get('name', 'unknown')}"
+                  failures.append(f"{name}: {details[:2500]}")
+
+          if failures:
+              message = "\n\n".join(failures[:8])[:12000]
+              message = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+              print(f"::error title=JUnit test failures::{message}")
+          else:
+              print("::notice title=JUnit diagnostics::No JUnit XML failure details were produced.")
+          PY
             exit "$result"
           fi
 
