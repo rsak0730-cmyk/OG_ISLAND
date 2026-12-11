@@ -1,5 +1,6 @@
 package com.ogisland.app.core
 
+import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.Region
 import kotlin.math.ceil
@@ -18,6 +19,7 @@ object IslandBoundsManager {
         val pillWidthPx: Float,
         val pillHeightPx: Int,
         val cutoutBoundsInWindow: Rect?,
+        val cutoutPathInWindow: Path? = null,
     )
 
     fun resolve(
@@ -26,6 +28,8 @@ object IslandBoundsManager {
         miniActivityCount: Int,
         hasMainActivity: Boolean,
         expanded: Boolean,
+        expandedMiniList: Boolean = false,
+        miniPageStart: Int = 0,
     ): Placement {
         val density = display.density.coerceAtLeast(0.1f)
         val screenWidth = display.screenWidthPx.coerceAtLeast(1)
@@ -51,16 +55,27 @@ object IslandBoundsManager {
         val pillHeight = compactPillHeightPx(config.heightDp, cutoutHeight, density)
 
         val compactTouchWidth = pillWidth + 12f * density
-        val miniCapacity = if (expanded) 6 else 3
-        val visibleMiniCells = if (config.miniPillsEnabled) min(miniActivityCount.coerceAtLeast(0), miniCapacity) else 0
-        val miniColumns = min(visibleMiniCells, 3)
-        val miniRowWidth = if (visibleMiniCells > 0) {
-            val miniChipWidth = min(
-                112f * density,
-                (screenAvailableWidth - 18f * density - 6f * density * (miniColumns - 1)) /
-                    miniColumns.coerceAtLeast(1),
+        val miniMeasurement = if (config.miniPillsEnabled) {
+            MiniPillLayoutManager.measure(
+                itemCount = miniActivityCount,
+                expanded = expanded,
+                showAll = expandedMiniList,
+                pageStart = miniPageStart,
             )
-            miniChipWidth * miniColumns + 6f * density * (miniColumns - 1) + 18f * density
+        } else {
+            MiniPillLayoutManager.measure(itemCount = 0, expanded = expanded)
+        }
+        val visibleMiniCells = miniMeasurement.cells.size
+        val miniColumns = min(visibleMiniCells, MiniPillLayoutManager.COLUMN_COUNT)
+        val miniRowWidth = if (miniColumns > 0) {
+            val horizontalInsets = 2f * MiniPillLayoutManager.HORIZONTAL_INSET_DP * density
+            val miniGap = MiniPillLayoutManager.CHIP_GAP_DP * density
+            val miniChipWidth = min(
+                MiniPillLayoutManager.MAX_CHIP_WIDTH_DP * density,
+                (screenAvailableWidth - horizontalInsets - miniGap * (miniColumns - 1)) /
+                    miniColumns.coerceAtLeast(1),
+            ).coerceAtLeast(0.1f)
+            miniChipWidth * miniColumns + miniGap * (miniColumns - 1) + horizontalInsets
         } else {
             0f
         }
@@ -90,6 +105,8 @@ object IslandBoundsManager {
             expanded = expanded,
             densityScale = density,
             miniPillsEnabled = config.miniPillsEnabled,
+            expandedMiniList = expandedMiniList,
+            miniPageStart = miniPageStart,
         )
 
         // The camera-safe expansion offset depends on the cutout's local Y coordinate. Recompute
@@ -107,6 +124,8 @@ object IslandBoundsManager {
                 expanded = expanded,
                 densityScale = density,
                 miniPillsEnabled = config.miniPillsEnabled,
+                expandedMiniList = expandedMiniList,
+                miniPageStart = miniPageStart,
             )
             if (nextTop == windowTop && nextHeight == windowHeight) break
             windowTop = nextTop
@@ -126,9 +145,14 @@ object IslandBoundsManager {
             expanded = expanded,
             densityScale = density,
             miniPillsEnabled = config.miniPillsEnabled,
+            expandedMiniList = expandedMiniList,
+            miniPageStart = miniPageStart,
         )
 
         val localCutout = display.cutoutBounds?.let { Rect(it).apply { offset(-windowLeft, -windowTop) } }
+        val localCutoutPath = display.cutoutPath?.let { source ->
+            Path(source).apply { offset(-windowLeft.toFloat(), -windowTop.toFloat()) }
+        }
         return Placement(
             windowWidthPx = windowWidth,
             windowHeightPx = windowHeight,
@@ -139,6 +163,7 @@ object IslandBoundsManager {
             pillWidthPx = actualPillWidth,
             pillHeightPx = pillHeight,
             cutoutBoundsInWindow = localCutout,
+            cutoutPathInWindow = localCutoutPath,
         )
     }
 
@@ -161,6 +186,12 @@ object IslandBoundsManager {
         val density = densityScale.coerceAtLeast(0.1f)
         return ceil(max(configuredHeightDp * density, cameraHeightPx + 12f * density)).toInt()
     }
+
+    /** Shared display-to-Studio scale for camera bounds, path, and camera-attached pill placement. */
+    fun previewScale(viewportWidthPx: Float, displayWidthPx: Int): Float =
+        (viewportWidthPx / displayWidthPx.coerceAtLeast(1)).coerceIn(0.05f, 1f)
+
+    fun previewCoordinate(displayCoordinatePx: Float, scale: Float): Float = displayCoordinatePx * scale
 
     fun expandedContentOffsetPx(
         pillTopPx: Float,
@@ -195,6 +226,8 @@ object IslandBoundsManager {
         expanded: Boolean,
         densityScale: Float,
         miniPillsEnabled: Boolean,
+        expandedMiniList: Boolean = false,
+        miniPageStart: Int = 0,
     ): Int {
         val density = densityScale.coerceAtLeast(0.1f)
         val contentOffset = if (expanded) {
@@ -208,9 +241,16 @@ object IslandBoundsManager {
             compactPillHeightPx.toFloat()
         }
         val count = if (miniPillsEnabled) miniActivityCount.coerceAtLeast(0) else 0
-        val rows = if (count == 0) 0 else if (expanded) ceil(count.coerceAtMost(6) / 3f).toInt() else 1
+        val rows = MiniPillLayoutManager.measure(
+            itemCount = count,
+            expanded = expanded,
+            showAll = expandedMiniList,
+            pageStart = miniPageStart,
+        ).rowCount
         val miniStripHeight = if (rows > 0) {
-            (rows * 28f + (rows - 1) * 5f + 8f) * density
+            (rows * MiniPillLayoutManager.CHIP_HEIGHT_DP +
+                (rows - 1) * MiniPillLayoutManager.ROW_GAP_DP +
+                MiniPillLayoutManager.STRIP_TOP_GAP_DP) * density
         } else {
             0f
         }
@@ -239,6 +279,8 @@ object IslandBoundsManager {
         expanded: Boolean,
         densityScale: Float,
         miniPillsEnabled: Boolean,
+        expandedMiniList: Boolean,
+        miniPageStart: Int,
     ): Int = desiredWindowHeightPx(
         pillTopPx = 0f,
         compactPillHeightPx = compactPillHeightPx,
@@ -247,5 +289,7 @@ object IslandBoundsManager {
         expanded = expanded,
         densityScale = densityScale,
         miniPillsEnabled = miniPillsEnabled,
+        expandedMiniList = expandedMiniList,
+        miniPageStart = miniPageStart,
     )
 }

@@ -27,6 +27,7 @@ import com.ogisland.app.core.GestureBehavior
 import com.ogisland.app.core.IslandBoundsManager
 import com.ogisland.app.core.IslandConfig
 import com.ogisland.app.core.IslandSettings
+import com.ogisland.app.core.MiniPillLayoutManager
 import com.ogisland.app.model.ActivityKind
 import com.ogisland.app.model.ActivityPresentation
 import com.ogisland.app.model.IslandActivity
@@ -35,7 +36,6 @@ import com.ogisland.app.model.PixelStyle
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -101,8 +101,16 @@ class IslandCanvasView @JvmOverloads constructor(
     private var heightChangeListener: (() -> Unit)? = null
     private var accessibilityAnnouncement = "Camera-aligned Dynamic Island"
     private var cameraCutoutBounds: RectF? = null
+    private var cameraCutoutPath: Path? = null
     private var cameraPillCenterXPx: Float? = null
     private var previewPillTopPx: Float? = null
+    private var expandedMiniListRequested = false
+    private var miniPageStart = 0
+    private val miniPageHistory = ArrayList<Int>()
+    private var overflowHitBounds: RectF? = null
+    private var backHitBounds: RectF? = null
+    private var downMiniOverflow = false
+    private var downMiniBack = false
     private var previewRenderScale = 1f
     private val actionHits = ArrayList<ActionHit>(4)
     private val miniHits = LinkedHashMap<String, RectF>()
@@ -137,6 +145,9 @@ class IslandCanvasView @JvmOverloads constructor(
             currentMainActivity = null
             secondaryActivities = emptyList()
             selectedActivityId = null
+            expandedMiniListRequested = false
+            miniPageStart = 0
+            miniPageHistory.clear()
         }
         updateTouchableInsetsRegistration()
         syncAnimationState()
@@ -148,12 +159,13 @@ class IslandCanvasView @JvmOverloads constructor(
     }
 
     /** Stores cutout coordinates relative to this overlay window in physical pixels. */
-    fun setCameraGeometry(cutoutBounds: Rect?, pillCenterXPx: Float? = null) {
+    fun setCameraGeometry(cutoutBounds: Rect?, pillCenterXPx: Float? = null, cutoutPath: Path? = null) {
         cameraCutoutBounds = cutoutBounds?.let { RectF(it) }
+        cameraCutoutPath = cutoutPath?.let { Path(it) }
         cameraPillCenterXPx = pillCenterXPx
         previewPillTopPx = null
         previewRenderScale = 1f
-        cameraMaskRenderer.update(cameraCutoutBounds, density)
+        cameraMaskRenderer.update(cameraCutoutBounds, density, cameraCutoutPath)
         touchableInsetsReady = false
         markTouchableInsetsDirty()
         requestLayout()
@@ -169,17 +181,24 @@ class IslandCanvasView @JvmOverloads constructor(
         pillCenterXPx: Float,
         pillTopPx: Float,
         displayScale: Float,
+        cutoutPath: Path? = null,
     ) {
         val scale = displayScale.coerceIn(0.05f, 1f)
         val bounds = cutoutBounds?.let(::RectF)
+        val path = cutoutPath?.let { Path(it) }
         if (cameraCutoutBounds == bounds && cameraPillCenterXPx == pillCenterXPx &&
             previewPillTopPx == pillTopPx && previewRenderScale == scale
-        ) return
+        ) {
+            cameraCutoutPath = path
+            cameraMaskRenderer.update(cameraCutoutBounds, density * previewRenderScale, cameraCutoutPath)
+            return
+        }
         cameraCutoutBounds = bounds
+        cameraCutoutPath = path
         cameraPillCenterXPx = pillCenterXPx
         previewPillTopPx = pillTopPx
         previewRenderScale = scale
-        cameraMaskRenderer.update(cameraCutoutBounds, density * previewRenderScale)
+        cameraMaskRenderer.update(cameraCutoutBounds, density * previewRenderScale, cameraCutoutPath)
         requestLayout()
         invalidate()
     }
@@ -187,7 +206,7 @@ class IslandCanvasView @JvmOverloads constructor(
     fun refreshDisplayMetrics() {
         density = resources.displayMetrics.density
         scaledDensity = resources.displayMetrics.scaledDensity
-        cameraMaskRenderer.update(cameraCutoutBounds, density * previewRenderScale)
+        cameraMaskRenderer.update(cameraCutoutBounds, density * previewRenderScale, cameraCutoutPath)
         requestLayout()
         invalidate()
     }
@@ -201,12 +220,17 @@ class IslandCanvasView @JvmOverloads constructor(
 
     fun miniActivityCount(): Int = miniItems().size
 
+    fun isMiniListExpandedForLayout(): Boolean = expandedMiniListRequested
+
+    fun miniPageStartForLayout(): Int = miniPageStart
+
     fun hasMainActivityForLayout(): Boolean = mainItem() != null
 
     fun isExpandedForLayout(): Boolean = expanded || keepExpandedSpace || morph > 0.001f
 
     fun setActivities(items: List<IslandActivity>) {
         val oldId = mainItem()?.id
+        val oldMiniIds = miniItems().map { it.id }
         activities = items
         displayedActivities = ActivityPresentation.groupNotifications(items)
         if (selectedActivityId != null && displayedActivities.none { it.id == selectedActivityId }) selectedActivityId = null
@@ -214,6 +238,11 @@ class IslandCanvasView @JvmOverloads constructor(
         val urgentIndex = displayedActivities.indexOfFirst { it.kind == ActivityKind.CALL || it.kind == ActivityKind.ALERT || it.kind == ActivityKind.NAVIGATION }
         if (urgentIndex >= 0 && (selectedIndex < 0 || urgentIndex < selectedIndex)) selectedActivityId = displayedActivities[urgentIndex].id
         refreshPresentationSelection()
+        if (oldMiniIds != miniItems().map { it.id }) {
+            miniPageStart = 0
+            miniPageHistory.clear()
+            if (miniItems().isEmpty()) expandedMiniListRequested = false
+        }
         markTouchableInsetsDirty()
         val newId = mainItem()?.id
         if (oldId != newId) {
@@ -253,6 +282,8 @@ class IslandCanvasView @JvmOverloads constructor(
         expanded = isExpandedForLayout(),
         densityScale = renderDensity(),
         miniPillsEnabled = config.miniPillsEnabled,
+        expandedMiniList = expandedMiniListRequested,
+        miniPageStart = miniPageStart,
     )
 
     private fun compactPillWidthPx(): Float = IslandBoundsManager.compactPillWidthPx(
@@ -288,6 +319,11 @@ class IslandCanvasView @JvmOverloads constructor(
             return
         }
         if (fromUser) touchActivity()
+        if (!expand && fromUser) {
+            expandedMiniListRequested = false
+            miniPageStart = 0
+            miniPageHistory.clear()
+        }
         expanded = expand
         if (expand) quickControls = false
         keepExpandedSpace = expand || morph > 0.001f
@@ -356,6 +392,8 @@ class IslandCanvasView @JvmOverloads constructor(
 
         actionHits.clear()
         miniHits.clear()
+        overflowHitBounds = null
+        backHitBounds = null
         progressHit = null
 
         val frameSave = canvas.save()
@@ -385,6 +423,16 @@ class IslandCanvasView @JvmOverloads constructor(
         touchableRegionClip.set(touchableBounds)
         touchableRegion.setPath(contour, touchableRegionClip)
         miniHits.values.forEach { bounds ->
+            bounds.roundOut(touchableBounds)
+            touchableRegionClip.set(touchableBounds)
+            touchableRegion.op(touchableRegionClip, Region.Op.UNION)
+        }
+        overflowHitBounds?.let { bounds ->
+            bounds.roundOut(touchableBounds)
+            touchableRegionClip.set(touchableBounds)
+            touchableRegion.op(touchableRegionClip, Region.Op.UNION)
+        }
+        backHitBounds?.let { bounds ->
             bounds.roundOut(touchableBounds)
             touchableRegionClip.set(touchableBounds)
             touchableRegion.op(touchableRegionClip, Region.Op.UNION)
@@ -740,60 +788,90 @@ class IslandCanvasView @JvmOverloads constructor(
     }
 
     private fun drawMiniPills(canvas: Canvas, top: Float, expandedLayout: Boolean, centerX: Float) {
-        val totalCount = miniItems().size
-        val capacity = if (expandedLayout) 6 else 3
-        val visibleLimit = if (totalCount > capacity) capacity - 1 else capacity
-        val items = miniItems().take(visibleLimit)
-        val cellCount = items.size + if (totalCount > items.size) 1 else 0
-        if (cellCount == 0) return
-        val columns = 3
-        val rows = ceil(cellCount / columns.toFloat()).toInt()
-        val gap = dp(6f)
-        val widthLimit = (width - dp(18f)).coerceAtLeast(1f)
-        val maxColumns = min(columns, cellCount)
-        val chipWidth = min(dp(112f), (widthLimit - gap * (maxColumns - 1)) / maxColumns)
-        for (index in 0 until cellCount) {
-            val row = index / columns
-            val col = index % columns
-            val rowColumns = min(columns, cellCount - row * columns)
-            val rowWidth = chipWidth * rowColumns + gap * (rowColumns - 1)
-            val left = centerX - rowWidth / 2f + col * (chipWidth + gap)
-            val y = top + row * dp(MINI_HEIGHT_DP + MINI_ROW_GAP_DP)
-            val rect = RectF(left, y, left + chipWidth, y + dp(MINI_HEIGHT_DP))
-            val item = items.getOrNull(index)
-            if (item != null) {
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(0xFF0A1320.toInt(), 238)
-                canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = dp(0.8f)
-                paint.color = withAlpha(item.kind.accent, 170)
-                canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
-                paint.style = Paint.Style.FILL
-                val iconRect = RectF(rect.left + dp(7f), rect.centerY() - dp(7f), rect.left + dp(21f), rect.centerY() + dp(7f))
-                drawActivityIcon(canvas, iconRect, item, 255)
-                val miniLabel = if (item.notificationGroupSize > 1) "${item.shortLabel} ${item.notificationGroupSize}" else item.shortLabel
-                drawLabel(canvas, miniLabel, rect.left + dp(26f), rect.centerY() + dp(3.5f), 9f, Color.WHITE, true, rect.width() - dp(32f))
-                if (item.isPlaying || item.isOngoing) {
-                    paint.color = item.kind.accent
-                    canvas.drawCircle(rect.right - dp(6f), rect.top + dp(6f), dp(2f), paint)
+        val items = miniItems()
+        val expandedList = expandedMiniListRequested && expandedLayout
+        val layout = MiniPillLayoutManager.layout(
+            itemCount = items.size,
+            viewWidthPx = width.toFloat(),
+            centerXPx = centerX,
+            topPx = top,
+            densityScale = renderDensity(),
+            expanded = expandedLayout,
+            showAll = expandedList,
+            pageStart = if (expandedList) miniPageStart else 0,
+        )
+        layout.cells.forEach { cell ->
+            val bounds = cell.bounds
+            val rect = RectF(bounds.left, bounds.top, bounds.right, bounds.bottom)
+            when (cell.kind) {
+                MiniPillLayoutManager.CellKind.ACTIVITY -> {
+                    val item = cell.itemIndex?.let(items::getOrNull) ?: return@forEach
+                    drawMiniActivityPill(canvas, rect, item)
+                    miniHits[item.id] = RectF(rect)
                 }
-                miniHits[item.id] = RectF(rect)
-            } else {
-                val hidden = totalCount - items.size
-                paint.style = Paint.Style.FILL
-                paint.color = withAlpha(0xFF132234.toInt(), 245)
-                canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = dp(0.8f)
-                paint.color = withAlpha(config.primaryColor, 150)
-                canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
-                paint.style = Paint.Style.FILL
-                drawLabel(canvas, "+$hidden more", rect.centerX(), rect.centerY() + dp(3.5f), 9f, Color.WHITE, true, rect.width() - dp(8f), center = true)
-                displayActivities().firstOrNull { candidate -> candidate.id != mainItem()?.id && items.none { it.id == candidate.id } }
-                    ?.let { miniHits[it.id] = RectF(rect) }
+                MiniPillLayoutManager.CellKind.MORE -> {
+                    drawMiniControlPill(canvas, rect, "+${layout.measurement.overflowCount} more", isBack = false)
+                    overflowHitBounds = RectF(rect)
+                }
+                MiniPillLayoutManager.CellKind.BACK -> {
+                    drawMiniControlPill(canvas, rect, "← Back", isBack = true)
+                    backHitBounds = RectF(rect)
+                }
             }
         }
+    }
+
+    private fun drawMiniActivityPill(canvas: Canvas, rect: RectF, item: IslandActivity) {
+        paint.style = Paint.Style.FILL
+        paint.color = withAlpha(0xFF0A1320.toInt(), 242)
+        canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(0.8f)
+        paint.color = withAlpha(item.kind.accent, 180)
+        canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
+        paint.style = Paint.Style.FILL
+
+        val iconRect = RectF(rect.left + dp(7f), rect.centerY() - dp(7f), rect.left + dp(21f), rect.centerY() + dp(7f))
+        drawActivityIcon(canvas, iconRect, item, 255)
+        val hasStatusIndicator = item.isPlaying || item.isOngoing
+        val miniLabel = if (item.notificationGroupSize > 1) "${item.shortLabel} ${item.notificationGroupSize}" else item.shortLabel
+        val textSize = if (rect.width() < dp(88f)) 8f else 9f
+        drawLabel(
+            canvas,
+            miniLabel,
+            rect.left + dp(26f),
+            rect.centerY() + dp(3.5f),
+            textSize,
+            Color.WHITE,
+            true,
+            MiniPillLayoutManager.labelMaxWidthPx(rect.width(), renderDensity(), hasStatusIndicator),
+        )
+        if (hasStatusIndicator) drawMiniStatusIndicator(canvas, rect, item.kind.accent)
+    }
+
+    private fun drawMiniStatusIndicator(canvas: Canvas, rect: RectF, accent: Int) {
+        val centerX = rect.right - dp(7f)
+        val centerY = rect.centerY()
+        paint.style = Paint.Style.FILL
+        paint.color = withAlpha(accent, 235)
+        canvas.drawCircle(centerX, centerY, dp(2f), paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(0.7f)
+        paint.color = withAlpha(accent, 135)
+        canvas.drawCircle(centerX, centerY, dp(3.4f), paint)
+        paint.style = Paint.Style.FILL
+    }
+
+    private fun drawMiniControlPill(canvas: Canvas, rect: RectF, label: String, isBack: Boolean) {
+        paint.style = Paint.Style.FILL
+        paint.color = withAlpha(if (isBack) 0xFF172638.toInt() else 0xFF132234.toInt(), 248)
+        canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dp(0.9f)
+        paint.color = withAlpha(if (isBack) config.secondaryColor else config.primaryColor, if (isBack) 155 else 185)
+        canvas.drawRoundRect(rect, dp(14f), dp(14f), paint)
+        paint.style = Paint.Style.FILL
+        drawLabel(canvas, label, rect.centerX(), rect.centerY() + dp(3.5f), 9f, Color.WHITE, true, rect.width() - dp(8f), center = true)
     }
 
     private fun drawActivityIcon(canvas: Canvas, rect: RectF, item: IslandActivity, alpha: Int) {
@@ -968,13 +1046,17 @@ class IslandCanvasView @JvmOverloads constructor(
                 if (!IslandBoundsManager.containsTouchPoint(event.x, event.y, touchableRegion)) return false
                 downX = event.x
                 downY = event.y
-                downMiniId = miniHits.entries.firstOrNull { it.value.contains(event.x, event.y) }?.key
+                downMiniOverflow = overflowHitBounds?.contains(event.x, event.y) == true
+                downMiniBack = backHitBounds?.contains(event.x, event.y) == true
+                downMiniId = if (downMiniOverflow || downMiniBack) null else {
+                    miniHits.entries.firstOrNull { it.value.contains(event.x, event.y) }?.key
+                }
                 miniDragged = false
                 downAction = actionHits.firstOrNull { it.bounds.contains(event.x, event.y) }
                 longPressHandled = false
                 progressSeekX = null
                 touchActivity()
-                if (downAction == null) {
+                if (downAction == null && !downMiniOverflow && !downMiniBack) {
                     frameHandler.removeCallbacks(longPressRunnable)
                     frameHandler.postDelayed(longPressRunnable, LONG_PRESS_MS)
                 }
@@ -1000,6 +1082,10 @@ class IslandCanvasView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_CANCEL -> {
                 frameHandler.removeCallbacks(longPressRunnable)
+                downMiniOverflow = false
+                downMiniBack = false
+                downMiniId = null
+                downAction = null
                 return true
             }
             MotionEvent.ACTION_UP -> {
@@ -1007,6 +1093,18 @@ class IslandCanvasView @JvmOverloads constructor(
                 val deltaX = event.x - downX
                 val deltaY = event.y - downY
                 if (miniDragged) return true
+                if (downMiniOverflow) {
+                    val hit = overflowHitBounds
+                    downMiniOverflow = false
+                    if (hit?.contains(event.x, event.y) == true) handleMiniOverflowTap()
+                    return true
+                }
+                if (downMiniBack) {
+                    val hit = backHitBounds
+                    downMiniBack = false
+                    if (hit?.contains(event.x, event.y) == true) handleMiniBackTap()
+                    return true
+                }
                 val item = downMiniId?.let { id -> displayActivities().firstOrNull { it.id == id } } ?: mainItem()
                 val seekRect = progressHit
                 if (seekRect?.contains(downX, downY) == true && item?.kind == ActivityKind.MEDIA && item.durationMs != null && item.durationMs > 0L) {
@@ -1064,6 +1162,49 @@ class IslandCanvasView @JvmOverloads constructor(
         return true
     }
 
+    private fun handleMiniOverflowTap() {
+        pendingTap?.let(frameHandler::removeCallbacks)
+        pendingTap = null
+        lastTapItemId = null
+        val wasExpanded = expanded && !animationController.hasMorphAnimation()
+        if (!expandedMiniListRequested) {
+            expandedMiniListRequested = true
+            miniPageStart = 0
+            miniPageHistory.clear()
+            if (wasExpanded) refreshMiniListLayout() else setExpanded(true)
+            announceForAccessibility("Showing the expanded activity list")
+            return
+        }
+        val measurement = MiniPillLayoutManager.measure(
+            itemCount = miniItems().size,
+            expanded = true,
+            showAll = true,
+            pageStart = miniPageStart,
+        )
+        val nextPage = measurement.nextPageStart ?: return
+        miniPageHistory += miniPageStart
+        miniPageStart = nextPage
+        refreshMiniListLayout()
+        announceForAccessibility("Showing more activities")
+    }
+
+    private fun handleMiniBackTap() {
+        if (!expandedMiniListRequested || miniPageHistory.isEmpty()) return
+        pendingTap?.let(frameHandler::removeCallbacks)
+        pendingTap = null
+        lastTapItemId = null
+        miniPageStart = miniPageHistory.removeAt(miniPageHistory.lastIndex)
+        refreshMiniListLayout()
+        announceForAccessibility("Returned to the previous activity page")
+    }
+
+    private fun refreshMiniListLayout() {
+        markTouchableInsetsDirty()
+        requestLayout()
+        invalidate()
+        heightChangeListener?.invoke()
+    }
+
     private val longPressRunnable = Runnable {
         longPressHandled = true
         val target = downMiniId?.let { id -> displayActivities().firstOrNull { it.id == id } } ?: mainItem()
@@ -1091,6 +1232,10 @@ class IslandCanvasView @JvmOverloads constructor(
         lastPixelStyle = mainItem()?.kind?.pixelStyle
         selectedActivityId = activity.id
         refreshPresentationSelection()
+        if (expandedMiniListRequested) {
+            miniPageStart = 0
+            miniPageHistory.clear()
+        }
         markTouchableInsetsDirty()
         pixelTransitionStart = SystemClock.uptimeMillis()
         heightChangeListener?.invoke()

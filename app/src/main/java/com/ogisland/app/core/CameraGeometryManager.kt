@@ -1,9 +1,12 @@
 package com.ogisland.app.core
 
 import android.content.Context
+import android.graphics.Path
 import android.graphics.Rect
+import android.graphics.RectF
 import android.os.Build
 import android.util.DisplayMetrics
+import android.view.DisplayCutout
 import android.view.WindowInsets
 import android.view.WindowManager
 import kotlin.math.abs
@@ -22,10 +25,19 @@ object CameraGeometryManager {
         val safeInsetLeftPx: Int = 0,
         val safeInsetRightPx: Int = 0,
         val safeInsetBottomPx: Int = 0,
+        /** Public Android cutout stencil in display coordinates, clipped to the selected camera bounds. */
+        val cutoutPath: Path? = null,
     ) {
         val isLandscape: Boolean get() = screenWidthPx > screenHeightPx
         val cutoutWidthDp: Float get() = (cutoutBounds?.width() ?: 0) / density.coerceAtLeast(0.1f)
         val cutoutHeightDp: Float get() = (cutoutBounds?.height() ?: 0) / density.coerceAtLeast(0.1f)
+    }
+
+    /** Numeric cutout candidate used to choose the front camera from Android's reported rectangles. */
+    data class CutoutCandidate(val left: Int, val top: Int, val right: Int, val bottom: Int) {
+        val centerX: Int get() = (left + right) / 2
+        val centerY: Int get() = (top + bottom) / 2
+        val isEmpty: Boolean get() = right <= left || bottom <= top
     }
 
     @Suppress("DEPRECATION")
@@ -47,6 +59,7 @@ object CameraGeometryManager {
                 val insets = metrics.windowInsets
                 val cutout = selectCameraCutout(insets.displayCutout?.boundingRects.orEmpty(), width, height)
                     ?.let { Rect(it).apply { offset(bounds.left, bounds.top) } }
+                val cutoutPath = publicCutoutPath(insets.displayCutout, cutout)
                 val topInset = insets.getInsets(WindowInsets.Type.statusBars()).top
                 val safeInsets = insets.getInsets(WindowInsets.Type.systemBars())
                 Position(
@@ -60,6 +73,7 @@ object CameraGeometryManager {
                     safeInsetLeftPx = safeInsets.left,
                     safeInsetRightPx = safeInsets.right,
                     safeInsetBottomPx = safeInsets.bottom,
+                    cutoutPath = cutoutPath,
                 )
             }.getOrNull()
             if (metricsPosition != null) {
@@ -82,6 +96,7 @@ object CameraGeometryManager {
                         safeInsetLeftPx = rootSafeInsets.left,
                         safeInsetRightPx = rootSafeInsets.right,
                         safeInsetBottomPx = rootSafeInsets.bottom,
+                        cutoutPath = publicCutoutPath(insetSource.displayCutout, fallbackCutout),
                     )
                 }
                 return metricsPosition
@@ -112,6 +127,7 @@ object CameraGeometryManager {
                     safeInsetLeftPx = rootInsets?.systemWindowInsetLeft ?: 0,
                     safeInsetRightPx = rootInsets?.systemWindowInsetRight ?: 0,
                     safeInsetBottomPx = rootInsets?.systemWindowInsetBottom ?: 0,
+                    cutoutPath = publicCutoutPath(rootInsets?.displayCutout, cutout),
                 )
             }
             if (rootInsets != null) {
@@ -143,15 +159,49 @@ object CameraGeometryManager {
     }
 
     private fun selectCameraCutout(rectangles: List<Rect>, screenWidthPx: Int, screenHeightPx: Int): Rect? =
-        rectangles.minByOrNull { rect ->
+        selectCameraCandidate(
+            rectangles.map { CutoutCandidate(it.left, it.top, it.right, it.bottom) },
+            screenWidthPx,
+            screenHeightPx,
+        )?.let { Rect(it.left, it.top, it.right, it.bottom) }
+
+    /** Stable, pure front-cutout selection so placement does not depend on a device coordinate. */
+    internal fun selectCameraCandidate(
+        rectangles: List<CutoutCandidate>,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+    ): CutoutCandidate? = rectangles.asSequence()
+        .filterNot { it.isEmpty }
+        .filter { it.right > 0 && it.bottom > 0 && it.left < screenWidthPx && it.top < screenHeightPx }
+        .minByOrNull { rect ->
             if (screenWidthPx > screenHeightPx) {
-                val leftEdgeScore = abs(rect.left) * 2 + abs(rect.centerY() - screenHeightPx / 2)
-                val rightEdgeScore = abs(screenWidthPx - rect.right) * 2 + abs(rect.centerY() - screenHeightPx / 2)
+                val verticalCenterDistance = abs(rect.centerY - screenHeightPx / 2)
+                val leftEdgeScore = abs(rect.left) * 2 + verticalCenterDistance
+                val rightEdgeScore = abs(screenWidthPx - rect.right) * 2 + verticalCenterDistance
                 min(leftEdgeScore, rightEdgeScore)
             } else {
-                abs(rect.centerX() - screenWidthPx / 2) * 2 + abs(rect.top)
+                abs(rect.centerX - screenWidthPx / 2) * 2 + abs(rect.top)
             }
         }
+
+    /**
+     * Android 15 exposes the vendor's actual cutout stencil. Keep only the selected camera shape;
+     * older releases and vendor implementations without a path fall back to the reported bounds.
+     */
+    private fun publicCutoutPath(displayCutout: DisplayCutout?, cameraBounds: Rect?): Path? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM || displayCutout == null || cameraBounds == null) {
+            return null
+        }
+        val reportedPath = runCatching { displayCutout.cutoutPath }.getOrNull() ?: return null
+        return runCatching {
+            val clip = Path().apply {
+                addRect(RectF(cameraBounds), Path.Direction.CW)
+            }
+            Path(reportedPath).let { selectedPath ->
+                if (selectedPath.op(clip, Path.Op.INTERSECT) && !selectedPath.isEmpty) selectedPath else null
+            }
+        }.getOrNull()
+    }
 
     @Suppress("DEPRECATION")
     private fun statusBarInsetTop(insets: WindowInsets): Int =

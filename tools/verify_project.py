@@ -29,6 +29,15 @@ def main() -> int:
         "android.permission.BLUETOOTH_CONNECT",
     ):
         require(permission in permissions, f"Missing permission declaration: {permission}")
+    for permission in (
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.RECORD_AUDIO",
+        "android.permission.READ_CONTACTS",
+        "android.permission.READ_PHONE_STATE",
+        "android.permission.BIND_ACCESSIBILITY_SERVICE",
+    ):
+        require(permission not in permissions, f"Unexpected privacy-sensitive permission declaration: {permission}")
 
     services = {node.attrib.get(ANDROID + "name"): node for node in app.findall("service")}
     overlay = services.get(".service.IslandOverlayService")
@@ -84,6 +93,8 @@ def main() -> int:
         "IslandShapeRenderer.kt": "class IslandShapeRenderer",
         "ContentLayoutManager.kt": "class ContentLayoutManager",
         "AnimationController.kt": "class AnimationController",
+        "MiniPillLayoutManager.kt": "object MiniPillLayoutManager",
+        "PermissionAccessPolicy.kt": "object PermissionAccessPolicy",
     }
     by_name = {path.name: path for path in source}
     for name, marker in required_classes.items():
@@ -93,17 +104,34 @@ def main() -> int:
     geometry_source = by_name["CameraGeometryManager.kt"].read_text()
     bounds_source = by_name["IslandBoundsManager.kt"].read_text()
     service_source = by_name["IslandOverlayService.kt"].read_text()
+    main_source = by_name["MainActivity.kt"].read_text()
+    mini_layout_source = by_name["MiniPillLayoutManager.kt"].read_text()
+    permission_source = by_name["PermissionAccessPolicy.kt"].read_text()
     for dependency in ("CameraMaskRenderer", "IslandShapeRenderer", "ContentLayoutManager", "AnimationController"):
         require(dependency in canvas_source, f"IslandCanvasView must coordinate {dependency}")
     require("maximumWindowMetrics" in geometry_source and "WindowInsets.Type.systemBars()" in geometry_source, "Camera geometry must use supported metrics/inset APIs")
+    require("displayCutout.cutoutPath" in geometry_source and "VERSION_CODES.VANILLA_ICE_CREAM" in geometry_source, "Android 15's public cutout path must be guarded and used when available")
+    require("cutoutPathInWindow" in bounds_source and "placement.cutoutPathInWindow" in service_source, "Live overlay must receive the display-reported cutout path")
+    require("cameraMaskRenderer.update(cameraCutoutBounds, density, cameraCutoutPath)" in canvas_source, "The camera mask must use the shared camera geometry path")
+    require("setPreviewGeometry" in main_source and "display.cutoutPath" in main_source, "Studio must scale the same reported camera stencil")
     require("safeInsetBottomPx" in bounds_source and "safeInsetLeftPx" in bounds_source, "Island placement must respect display insets")
     require("windowHeightPx" in bounds_source and "params.height = placement.windowHeightPx" in service_source, "WindowManager host height must come from resolved placement")
     require("IslandBoundsManager.desiredWindowHeightPx" in canvas_source, "Canvas measurement and placement must share the same height contract")
     require("IslandBoundsManager.compactPillWidthPx" in canvas_source and "IslandBoundsManager.compactPillHeightPx" in canvas_source, "Canvas and placement must share compact size measurements")
+    require("MiniPillLayoutManager.layout" in canvas_source and "MiniPillLayoutManager.measure" in bounds_source, "Mini-pill drawing and WindowManager sizing must share layout measurements")
+    require("CellKind.MORE" in canvas_source and "handleMiniOverflowTap()" in canvas_source and "CellKind.BACK" in canvas_source, "Mini-pill overflow must be interactive and page through the expanded list")
+    require("labelMaxWidthPx" in mini_layout_source and "nextPageStart" in mini_layout_source, "Mini-pill labels and overflow paging must be measured")
+    require("expandedMiniList = expandedMiniListRequested" in canvas_source, "Expanded mini-list state must affect Canvas height")
+    require("canEnableIsland(overlayGranted: Boolean): Boolean = overlayGranted" in permission_source, "Only overlay access may block starting the island")
+    require("PermissionAccessPolicy.canEnableIsland" in main_source and "PermissionAccessPolicy.notificationAccess" in main_source, "Permission UI and start flow must share the privacy-first policy")
+    require("ACCESS_FINE_LOCATION" not in permissions and "RECORD_AUDIO" not in permissions, "No location or microphone permission may be declared")
+    require("STARTUP_POLL_INTERVAL_MS" in main_source and "scheduleStartupFeedbackDismiss" in main_source and "animate().alpha(0f)" in main_source, "Startup feedback must poll, dismiss automatically and animate")
     require("clipOut(canvas)" in canvas_source, "IslandCanvasView must exclude the physical camera cutout")
     require("TOUCHABLE_INSETS_REGION" in canvas_source and "updateTouchableRegion" in canvas_source, "Overlay touch routing must be bounded to island hit regions")
     require("containsTouchPoint(event.x, event.y, touchableRegion)" in canvas_source, "Touch dispatch must gate against the camera-subtracted path region")
     require("if (!hit.bounds.contains(event.x, event.y)) return true" in canvas_source, "Action controls must cancel when the release leaves the hit target")
+    require("if (overlayAdded || !com.ogisland.app.core.PlatformPermissions.hasOverlay(this)) return" in service_source, "Overlay attachment must be permission-gated and idempotent")
+    require("if (overlayAdded) runCatching { windowManager.removeView(islandView) }" in service_source and "isRunning = false" in service_source, "Overlay teardown must remove its window and clear lifecycle state")
     require("animationController.hasMorphAnimation()" in canvas_source, "Morphs must continue when continuous border animation is disabled")
     require(not (ROOT / "app/src/main/java/com/ogisland/app/core/CameraCutoutManager.kt").exists(), "Obsolete camera placement manager remains")
     for path in source:

@@ -4,8 +4,8 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 
 | # | Scenario | Expected result |
 | --- | --- | --- |
-| 1 | Fresh install and launch | Overview opens; permissions are explained, not silently granted |
-| 2 | Deny overlay access | Island service does not leave a window/foreground task running |
+| 1 | Fresh install and launch | Overview opens; required overlay access is distinguished from optional notification, Bluetooth, and Android 13+ service-notification access; no permissions are silently granted |
+| 2 | Deny overlay access | Island service does not leave a window/foreground task running; notification and Bluetooth denial alone do not block the camera pill |
 | 3 | Grant overlay access and enable; open Overview and Studio while a notification is active | One pill appears centered over the reported camera cutout without covering the app header; no duplicate on re-enable |
 | 4 | In Studio, select Deep Ocean Neon and set width 136dp, height 30dp, radius 21dp, border 0.5dp, transparency 55%, and horizontal offset 0dp; then vary each control | Each saved change applies immediately to the live overlay and preview; preview uses the reported device cutout/insets and the same scaled Canvas geometry; cyan/blue/purple border breathes subtly; idle pixel bars sit on both sides of, never over, the cutout |
 | 5 | Tap, double-tap, hold, horizontal/vertical swipes | Defaults expand, open source app, show controls, switch, collapse/expand; configured alternatives take effect |
@@ -20,7 +20,7 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 | 14 | Connect/disconnect Bluetooth after granting access | Connected profile appears/disappears; battery percentage appears only when Android exposes it; no nearby scan and permission denial is graceful |
 | 15 | Start/stop charging | Battery percent and charging state appear only while plugged/charging |
 | 16 | Use “Share file(s) from device” to select one and multiple documents, then drag text/files onto the overlay | Picker selection opens Android Sharesheet with read access; text drag offers copy/share; URI drag succeeds only with a valid Android grant and otherwise fails with an explanation |
-| 17 | Reorder mini pills / exceed visible capacity | Same-priority reorder works; overflow selection remains possible; no overlap outside screen |
+| 17 | Reorder mini pills / exceed visible capacity; tap `+N more`, page forward and back, select a hidden activity, then collapse | Same-priority reorder works; the expanded mini list reveals secondary activities in priority order, has working Back/More controls for long lists, and fits without overlap outside the screen |
 | 18 | Switch all themes, border/glass finishes and animation-quality choices | Each finish renders distinctly; local setting persists and frame pacing changes without controls disappearing |
 | 19 | Change each gesture mapping in Studio | Tap, double tap, long press, horizontal and vertical swipe use the selected action; preset save/load preserves those choices |
 | 20 | Enable activity history; start/update/end activities; export, disable and clear it | Only opt-in titles/event types and timestamps are stored locally; message bodies are never recorded; exported JSON contains the same bounded fields and disable/clear behaves as expected |
@@ -39,11 +39,12 @@ Run on Android 15 first, then repeat relevant checks on a Samsung Galaxy A14 5G 
 | 33 | Use an emulator/display with no reported cutout, then rotate and return to portrait on the Galaxy A14 | Geometry falls back to display metrics/status-bar inset and a centered camera position without a hard-coded lens rectangle; rotation re-resolves placement, bounds and mask |
 | 34 | Fill the overlay with one, two, three and more than six secondary activities; tap overflow, select mini pills, then expand/collapse. Also tap rounded transparent corners, the masked camera area and the empty overlay host; press a control and release outside its button | Mini rows remain centered, clipped and selectable; overflow offers a visible activity; priority promotion and selected-item behavior are consistent; the view rejects points outside the path-derived island/mini-pill region and cancels controls released outside their bounds; underlying-app pass-through is observed only where Android permits it |
 | 35 | Remove every activity, then start and finish one activity while Studio and live overlay are visible | The engine enters its camera-aware minimal idle presentation and returns to configured compact/expanded content without a second renderer or stale touch targets |
+| 36 | Enable the island repeatedly while observing Overview, leave the app in Studio during startup, and force a failed service launch if possible | One inline status appears without covering settings, changes to live/error, fades out automatically, and does not duplicate while a start attempt is pending |
 
 ## Automated checks available in repository
 
-- `python3 tools/verify_project.py` parses Android XML and checks essential module, service and permission declarations. It is a structural check only.
-- `./gradlew :app:testDebugUnitTest` includes catalog, priority, notification-group presentation, glass-finish and gesture-default tests.
+- `python3 tools/verify_project.py` parses Android XML and checks module/service lifecycle markers, the public cutout-path flow, shared Studio/live geometry, privacy-sensitive permission declarations, and startup/overflow wiring. It is a structural check only.
+- `./gradlew :app:testDebugUnitTest` includes camera-candidate selection, mini-pill spacing/overflow paging, shared preview/window measurement, permission policy, activity priority/grouping, glass-finish and gesture-default tests.
 - The GitHub Actions `Android APK` workflow runs those unit tests, `:app:lintDebug` and `:app:assembleDebug`, then uploads the debug APK.
 
 Build, unit-test and lint success do not replace emulator tests or physical-device validation. Cross-app URI drag permission depends on the source app, target window type and Android version.

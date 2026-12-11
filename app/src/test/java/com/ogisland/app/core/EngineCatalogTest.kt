@@ -176,6 +176,173 @@ class EngineCatalogTest {
     }
 
     @Test
+    fun cameraCandidateSelectionUsesReportedTopAndEdgeGeometry() {
+        val portraitCamera = CameraGeometryManager.selectCameraCandidate(
+            listOf(
+                CameraGeometryManager.CutoutCandidate(180, 0, 220, 24),
+                CameraGeometryManager.CutoutCandidate(0, 0, 56, 38),
+                CameraGeometryManager.CutoutCandidate(180, 870, 220, 895),
+                CameraGeometryManager.CutoutCandidate(-90, 0, -40, 24),
+            ),
+            screenWidthPx = 400,
+            screenHeightPx = 900,
+        )
+        assertEquals(CameraGeometryManager.CutoutCandidate(180, 0, 220, 24), portraitCamera)
+
+        val landscapeCamera = CameraGeometryManager.selectCameraCandidate(
+            listOf(
+                CameraGeometryManager.CutoutCandidate(0, 180, 24, 220),
+                CameraGeometryManager.CutoutCandidate(876, 180, 900, 220),
+                CameraGeometryManager.CutoutCandidate(440, 0, 460, 28),
+            ),
+            screenWidthPx = 900,
+            screenHeightPx = 400,
+        )
+        assertEquals(CameraGeometryManager.CutoutCandidate(0, 180, 24, 220), landscapeCamera)
+    }
+
+    @Test
+    fun miniPillRowsAreSpacedCenteredAndReserveTheirOverflowControl() {
+        val compact = MiniPillLayoutManager.layout(
+            itemCount = 8,
+            viewWidthPx = 400f,
+            centerXPx = 200f,
+            topPx = 50f,
+            densityScale = 1f,
+            expanded = false,
+        )
+        assertEquals(3, compact.cells.size)
+        assertEquals(2, compact.measurement.visibleItemCount)
+        assertEquals(6, compact.measurement.overflowCount)
+        assertEquals(1, compact.measurement.rowCount)
+        assertEquals(MiniPillLayoutManager.CellKind.MORE, compact.cells.last().kind)
+        assertEquals(6f, compact.cells[1].bounds.left - compact.cells[0].bounds.right, 0.001f)
+        assertEquals(50f, compact.cells.first().bounds.top, 0.001f)
+        assertEquals(200f, (compact.cells.first().bounds.left + compact.cells.last().bounds.right) / 2f, 0.001f)
+        assertTrue(compact.cells.all { it.bounds.left >= 0f && it.bounds.right <= 400f })
+        assertTrue(
+            MiniPillLayoutManager.labelMaxWidthPx(compact.chipWidthPx, 1f, hasStatusIndicator = true) <
+                MiniPillLayoutManager.labelMaxWidthPx(compact.chipWidthPx, 1f, hasStatusIndicator = false),
+        )
+
+        val expanded = MiniPillLayoutManager.layout(
+            itemCount = 8,
+            viewWidthPx = 400f,
+            centerXPx = 200f,
+            topPx = 100f,
+            densityScale = 1f,
+            expanded = true,
+        )
+        assertEquals(5, expanded.measurement.visibleItemCount)
+        assertEquals(2, expanded.measurement.rowCount)
+        assertEquals(
+            MiniPillLayoutManager.CHIP_HEIGHT_DP + MiniPillLayoutManager.ROW_GAP_DP,
+            expanded.cells[3].bounds.top - expanded.cells[0].bounds.top,
+            0.001f,
+        )
+    }
+
+    @Test
+    fun expandedMiniPillOverflowPagesExposeEveryActivityAndAVisibleBackControl() {
+        val first = MiniPillLayoutManager.measure(itemCount = 25, expanded = true, showAll = true)
+        assertEquals(11, first.visibleItemCount)
+        assertEquals(14, first.overflowCount)
+        assertEquals(4, first.rowCount)
+        assertEquals(11, first.nextPageStart)
+        assertEquals(MiniPillLayoutManager.CellKind.MORE, first.cells.last().kind)
+
+        val second = MiniPillLayoutManager.measure(itemCount = 25, expanded = true, showAll = true, pageStart = 11)
+        assertTrue(second.hasPreviousPage)
+        assertEquals(MiniPillLayoutManager.CellKind.BACK, second.cells.first().kind)
+        assertEquals(10, second.visibleItemCount)
+        assertEquals(4, second.overflowCount)
+        assertEquals(21, second.nextPageStart)
+
+        val last = MiniPillLayoutManager.measure(itemCount = 25, expanded = true, showAll = true, pageStart = 21)
+        assertTrue(last.hasPreviousPage)
+        assertEquals(4, last.visibleItemCount)
+        assertEquals(0, last.overflowCount)
+        assertEquals(2, last.rowCount)
+        assertTrue(last.cells.none { it.kind == MiniPillLayoutManager.CellKind.MORE })
+    }
+
+    @Test
+    fun studioPreviewScaleAndExpandedOverlayRowsShareThePlacementContract() {
+        val scale = IslandBoundsManager.previewScale(viewportWidthPx = 360f, displayWidthPx = 900)
+        assertEquals(0.4f, scale, 0.001f)
+        assertEquals(128f, IslandBoundsManager.previewCoordinate(320f, scale), 0.001f)
+
+        val compactHeight = IslandBoundsManager.desiredWindowHeightPx(
+            pillTopPx = 0f,
+            compactPillHeightPx = 80,
+            cutoutBottomInWindowPx = null,
+            miniActivityCount = 25,
+            expanded = true,
+            densityScale = 1f,
+            miniPillsEnabled = true,
+        )
+        val expandedListHeight = IslandBoundsManager.desiredWindowHeightPx(
+            pillTopPx = 0f,
+            compactPillHeightPx = 80,
+            cutoutBottomInWindowPx = null,
+            miniActivityCount = 25,
+            expanded = true,
+            densityScale = 1f,
+            miniPillsEnabled = true,
+            expandedMiniList = true,
+        )
+        assertEquals(66, expandedListHeight - compactHeight)
+
+        val display = CameraGeometryManager.Position(
+            screenWidthPx = 400,
+            screenHeightPx = 900,
+            cameraCenterXPx = 200,
+            cameraCenterYPx = 24,
+            cutoutBounds = null,
+            statusBarInsetTopPx = 48,
+            density = 1f,
+        )
+        val placement = IslandBoundsManager.resolve(
+            display = display,
+            config = IslandConfig(),
+            miniActivityCount = 25,
+            hasMainActivity = true,
+            expanded = true,
+            expandedMiniList = true,
+        )
+        assertEquals(
+            IslandBoundsManager.desiredWindowHeightPx(
+                pillTopPx = 0f,
+                compactPillHeightPx = placement.pillHeightPx,
+                cutoutBottomInWindowPx = null,
+                miniActivityCount = 25,
+                expanded = true,
+                densityScale = display.density,
+                miniPillsEnabled = true,
+                expandedMiniList = true,
+            ),
+            placement.windowHeightPx,
+        )
+    }
+
+    @Test
+    fun permissionStatusKeepsOptionalAccessOutOfTheIslandStartRequirement() {
+        val overlayDenied = PermissionAccessPolicy.overlay(granted = false)
+        assertTrue(overlayDenied.requiredForIsland)
+        assertFalse(PermissionAccessPolicy.canEnableIsland(overlayDenied.granted))
+
+        val notificationsDenied = PermissionAccessPolicy.notificationAccess(granted = false)
+        assertFalse(notificationsDenied.requiredForIsland)
+        assertTrue(PermissionAccessPolicy.canEnableIsland(overlayGranted = true))
+        assertEquals("OPTIONAL", notificationsDenied.badgeText)
+
+        assertTrue(PermissionAccessPolicy.bluetoothConnect(apiLevel = 30, granted = false) == null)
+        assertFalse(PermissionAccessPolicy.bluetoothConnect(apiLevel = 35, granted = false)!!.requiredForIsland)
+        assertEquals("AVAILABLE", PermissionAccessPolicy.postNotifications(apiLevel = 32, granted = false).badgeText)
+        assertFalse(PermissionAccessPolicy.postNotifications(apiLevel = 35, granted = false).requiredForIsland)
+    }
+
+    @Test
     fun glassFinishesAndGestureActionsAreConfigurableCatalogs() {
         assertEquals(5, GlassFinish.entries.size)
         assertEquals(6, GestureBehavior.entries.size)

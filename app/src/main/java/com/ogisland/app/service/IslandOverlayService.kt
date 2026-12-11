@@ -39,6 +39,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
         const val ACTION_REFRESH = "com.ogisland.app.action.REFRESH_ISLAND"
         private const val CHANNEL_ID = "og_island_active"
         private const val NOTIFICATION_ID = 4310
+        private const val CUTOUT_PATH_TOLERANCE_PX = 0.5f
         @Volatile var isRunning: Boolean = false
             private set
     }
@@ -176,6 +177,8 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
             miniActivityCount = view.miniActivityCount(),
             hasMainActivity = view.hasMainActivityForLayout(),
             expanded = view.isExpandedForLayout(),
+            expandedMiniList = view.isMiniListExpandedForLayout(),
+            miniPageStart = view.miniPageStartForLayout(),
         )
         val params = WindowManager.LayoutParams(
             placement.windowWidthPx,
@@ -204,7 +207,7 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
                 target.post {
                     if (overlayAdded && islandView === target) {
                         val resolved = resolveDisplayPosition(target, insets)
-                        if (resolved != lastDisplayPosition) {
+                        if (!sameDisplayPosition(resolved, lastDisplayPosition)) {
                             placeAroundCamera(target, params, resolved, settings.snapshot())
                             runCatching { windowManager.updateViewLayout(target, params) }
                         }
@@ -277,14 +280,31 @@ class IslandOverlayService : Service(), ComponentCallbacks2 {
             miniActivityCount = view.miniActivityCount(),
             hasMainActivity = view.hasMainActivityForLayout(),
             expanded = view.isExpandedForLayout(),
+            expandedMiniList = view.isMiniListExpandedForLayout(),
+            miniPageStart = view.miniPageStartForLayout(),
         )
         params.width = placement.windowWidthPx
         params.height = placement.windowHeightPx
         params.x = placement.windowXFromCenterPx
         params.y = placement.windowTopPx
         params.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        view.setCameraGeometry(placement.cutoutBoundsInWindow, placement.pillCenterXPx)
+        view.setCameraGeometry(
+            placement.cutoutBoundsInWindow,
+            placement.pillCenterXPx,
+            placement.cutoutPathInWindow,
+        )
         lastDisplayPosition = display
+    }
+
+    /** Path objects use identity equality; compare their sampled contours to avoid inset relayout loops. */
+    private fun sameDisplayPosition(first: CameraGeometryManager.Position, second: CameraGeometryManager.Position?): Boolean {
+        if (second == null || first.copy(cutoutPath = null) != second.copy(cutoutPath = null)) return false
+        val firstPath = first.cutoutPath
+        val secondPath = second.cutoutPath
+        if (firstPath == null || secondPath == null) return firstPath == null && secondPath == null
+        val firstSamples = runCatching { firstPath.approximate(CUTOUT_PATH_TOLERANCE_PX) }.getOrNull() ?: return false
+        val secondSamples = runCatching { secondPath.approximate(CUTOUT_PATH_TOLERANCE_PX) }.getOrNull() ?: return false
+        return firstSamples.contentEquals(secondSamples)
     }
 
     private fun registerScreenReceiver() {

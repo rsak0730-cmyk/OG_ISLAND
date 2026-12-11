@@ -7,11 +7,15 @@ import android.content.Context
 import android.content.Intent
 import android.media.projection.MediaProjectionManager
 import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -44,6 +48,8 @@ import com.ogisland.app.core.IslandSettings
 import com.ogisland.app.core.IslandTheme
 import com.ogisland.app.core.MapsNavigationLauncher
 import com.ogisland.app.core.PlatformPermissions
+import com.ogisland.app.core.PermissionAccessPolicy
+import com.ogisland.app.core.PermissionAccessStatus
 import com.ogisland.app.core.StopwatchEngine
 import com.ogisland.app.core.TimerEngine
 import com.ogisland.app.model.ActivityKind
@@ -58,9 +64,17 @@ import java.util.Date
 
 /** Native Android setup dashboard and local Island Studio. */
 class MainActivity : Activity() {
+    private enum class StartupTone { PENDING, SUCCESS, ERROR }
+    private data class StartupFeedback(val message: String, val tone: StartupTone)
+
     private lateinit var settings: IslandSettings
     private var studioSelected = false
     private var pendingEnable = false
+    private var startupFeedback: StartupFeedback? = null
+    private var startupFeedbackView: TextView? = null
+    private val startupFeedbackHandler = Handler(Looper.getMainLooper())
+    private var startupFeedbackCheck: Runnable? = null
+    private var startupFeedbackToken = 0
     private var preview: IslandCanvasView? = null
     private var currentRoot: LinearLayout? = null
     private var previewRootInsets: WindowInsets? = null
@@ -183,6 +197,10 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        startupFeedbackToken += 1
+        startupFeedbackHandler.removeCallbacksAndMessages(null)
+        startupFeedbackCheck = null
+        startupFeedbackView = null
         if (previewObserverRegistered) ActivityCoordinator.removeObserver(previewObserver)
         previewObserverRegistered = false
         preview = null
@@ -212,6 +230,7 @@ class MainActivity : Activity() {
     }
 
     private fun render() {
+        startupFeedbackView = null
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.rgb(6, 11, 20))
@@ -285,6 +304,7 @@ class MainActivity : Activity() {
         parent.addView(primaryButton(if (IslandRuntime.isEnabled(this)) "Turn Dynamic Island off" else "Enable Dynamic Island") {
             if (IslandRuntime.isEnabled(this) || IslandOverlayService.isRunning) stopIsland() else requestEnable()
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52)).apply { topMargin = dp(12) })
+        startupFeedback?.let { addStartupFeedback(parent, it) }
 
         val permissionsCard = card(parent)
         permissionsCard.addView(sectionTitle("Permissions & privacy"))
@@ -292,29 +312,30 @@ class MainActivity : Activity() {
         permissionRow(
             permissionsCard,
             "Display over other apps",
-            if (PlatformPermissions.hasOverlay(this)) "Granted · required for the camera pill" else "Required · position the pill over the cutout",
-            PlatformPermissions.hasOverlay(this),
+            PermissionAccessPolicy.overlay(PlatformPermissions.hasOverlay(this)),
         ) { requestOverlayPermission() }
         permissionRow(
             permissionsCard,
             "Notification & media access",
-            if (PlatformPermissions.hasNotificationAccess(this)) "Granted · actions and replies stay on-device" else "Optional · media, notification actions and supported quick replies",
-            PlatformPermissions.hasNotificationAccess(this),
+            PermissionAccessPolicy.notificationAccess(PlatformPermissions.hasNotificationAccess(this)),
         ) { requestNotificationAccess() }
-        if (Build.VERSION.SDK_INT >= 31) {
-            val connectedAllowed = checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        val bluetoothStatus = PermissionAccessPolicy.bluetoothConnect(
+            apiLevel = Build.VERSION.SDK_INT,
+            granted = Build.VERSION.SDK_INT < 31 || checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == android.content.pm.PackageManager.PERMISSION_GRANTED,
+        )
+        if (bluetoothStatus != null) {
             permissionRow(
                 permissionsCard,
                 "Connected Bluetooth device names",
-                if (connectedAllowed) "Granted · connected profiles only, no scanning" else "Optional · never scans for nearby devices",
-                connectedAllowed,
+                bluetoothStatus,
             ) { requestBluetoothAccess() }
         }
+        val notificationsGranted = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED
         permissionRow(
             permissionsCard,
-            "Foreground notification",
-            if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED) "Available · shown while the island is enabled" else "Requested when you enable the island",
-            Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == android.content.pm.PackageManager.PERMISSION_GRANTED,
+            "Service notification",
+            PermissionAccessPolicy.postNotifications(Build.VERSION.SDK_INT, notificationsGranted),
         ) { requestNotificationPostPermission() }
 
         val quick = card(parent)
@@ -648,22 +669,28 @@ class MainActivity : Activity() {
             miniActivityCount = canvas.miniActivityCount(),
             hasMainActivity = canvas.hasMainActivityForLayout(),
             expanded = canvas.isExpandedForLayout(),
+            expandedMiniList = canvas.isMiniListExpandedForLayout(),
+            miniPageStart = canvas.miniPageStartForLayout(),
         )
-        val scale = canvas.width.toFloat() / display.screenWidthPx.coerceAtLeast(1)
+        val scale = IslandBoundsManager.previewScale(canvas.width.toFloat(), display.screenWidthPx)
         val previewCutout = display.cutoutBounds?.let { bounds ->
             RectF(
-                bounds.left * scale,
-                bounds.top * scale,
-                bounds.right * scale,
-                bounds.bottom * scale,
+                IslandBoundsManager.previewCoordinate(bounds.left.toFloat(), scale),
+                IslandBoundsManager.previewCoordinate(bounds.top.toFloat(), scale),
+                IslandBoundsManager.previewCoordinate(bounds.right.toFloat(), scale),
+                IslandBoundsManager.previewCoordinate(bounds.bottom.toFloat(), scale),
             )
+        }
+        val previewCutoutPath = display.cutoutPath?.let { source ->
+            Path(source).apply { transform(Matrix().apply { setScale(scale, scale) }) }
         }
         val pillCenterOnScreen = placement.windowLeftPx + placement.pillCenterXPx
         canvas.setPreviewGeometry(
             cutoutBounds = previewCutout,
-            pillCenterXPx = pillCenterOnScreen * scale,
-            pillTopPx = placement.windowTopPx * scale,
+            pillCenterXPx = IslandBoundsManager.previewCoordinate(pillCenterOnScreen, scale),
+            pillTopPx = IslandBoundsManager.previewCoordinate(placement.windowTopPx.toFloat(), scale),
             displayScale = scale,
+            cutoutPath = previewCutoutPath,
         )
     }
 
@@ -732,20 +759,42 @@ class MainActivity : Activity() {
         toggle.setOnCheckedChangeListener { _, value -> onChange(value) }
     }
 
-    private fun permissionRow(parent: LinearLayout, title: String, status: String, granted: Boolean, onClick: () -> Unit) {
+    private fun permissionRow(parent: LinearLayout, title: String, status: PermissionAccessStatus, onClick: () -> Unit) {
+        val grantedColor = 0xFF79E3BF.toInt()
+        val pendingColor = if (status.requiredForIsland) 0xFFFFD27D.toInt() else 0xFF78D8F0.toInt()
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isClickable = true
             isFocusable = true
-            setPadding(0, dp(9), 0, dp(9))
+            minimumHeight = dp(58)
+            setPadding(0, dp(8), 0, dp(8))
+            contentDescription = "$title. ${status.statusText}"
             setOnClickListener { onClick() }
         }
         val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         copy.addView(label(title, 12f, Color.WHITE, true))
-        copy.addView(label(status, 10f, if (granted) 0xFF7DE4BE.toInt() else 0xFF94A9BD.toInt(), false).apply { setPadding(0, dp(3), 0, 0) })
+        copy.addView(
+            label(status.statusText, 10f, if (status.granted) grantedColor else pendingColor, false).apply {
+                setPadding(0, dp(3), dp(6), 0)
+            },
+        )
         row.addView(copy, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(label(if (granted) "ON" else "SET", 9f, if (granted) 0xFF75E3BD.toInt() else 0xFF5FCBEA.toInt(), true))
+        val badgeColor = if (status.granted) grantedColor else pendingColor
+        row.addView(TextView(this).apply {
+            text = status.badgeText
+            gravity = Gravity.CENTER
+            textSize = 8f
+            letterSpacing = 0.04f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            setTextColor(badgeColor)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            background = rounded(
+                if (status.granted) 0xFF102820.toInt() else 0xFF132337.toInt(),
+                10,
+                if (status.granted) 0xFF275A4A.toInt() else 0xFF2A4C66.toInt(),
+            )
+        })
         parent.addView(row)
         parent.addView(View(this).apply { setBackgroundColor(0xFF182637.toInt()) }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(1)))
     }
@@ -1077,8 +1126,116 @@ class MainActivity : Activity() {
         settings.savePriorityOrder(order)
     }
 
+    private fun addStartupFeedback(parent: LinearLayout, feedback: StartupFeedback) {
+        val banner = TextView(this).apply {
+            textSize = 11.5f
+            typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
+            setPadding(dp(13), dp(11), dp(13), dp(11))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            alpha = 0f
+            translationY = -dp(4).toFloat()
+            applyStartupFeedbackStyle(this, feedback)
+        }
+        startupFeedbackView = banner
+        parent.addView(banner, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = dp(8)
+        })
+        banner.post {
+            if (startupFeedbackView === banner) {
+                banner.animate().alpha(1f).translationY(0f).setDuration(220L).start()
+            }
+        }
+    }
+
+    private fun applyStartupFeedbackStyle(view: TextView, feedback: StartupFeedback) {
+        val (foreground, fill, stroke) = when (feedback.tone) {
+            StartupTone.PENDING -> Triple(0xFFB7EDFF.toInt(), 0xFF0C2130.toInt(), 0xFF24516B.toInt())
+            StartupTone.SUCCESS -> Triple(0xFF8CF0CA.toInt(), 0xFF0B241F.toInt(), 0xFF27634D.toInt())
+            StartupTone.ERROR -> Triple(0xFFFFD19A.toInt(), 0xFF2A1D16.toInt(), 0xFF76503A.toInt())
+        }
+        view.text = feedback.message
+        view.setTextColor(foreground)
+        view.background = rounded(fill, 14, stroke)
+        view.contentDescription = feedback.message
+    }
+
+    private fun beginStartupFeedback() {
+        startupFeedbackToken += 1
+        val token = startupFeedbackToken
+        startupFeedback = StartupFeedback("Starting camera-aligned island…", StartupTone.PENDING)
+        var attempts = 0
+        val check = object : Runnable {
+            override fun run() {
+                if (token != startupFeedbackToken) return
+                if (IslandOverlayService.isRunning) {
+                    startupFeedbackCheck = null
+                    updateStartupFeedback(StartupFeedback("Camera-aligned island is live", StartupTone.SUCCESS), token)
+                    scheduleStartupFeedbackDismiss(token, STARTUP_SUCCESS_DISMISS_MS)
+                    return
+                }
+                attempts += 1
+                if (attempts >= STARTUP_MAX_POLLS) {
+                    startupFeedbackCheck = null
+                    IslandRuntime.setEnabled(this@MainActivity, false)
+                    startupFeedback = StartupFeedback("Island didn’t start · check overlay access", StartupTone.ERROR)
+                    render()
+                    scheduleStartupFeedbackDismiss(token, STARTUP_ERROR_DISMISS_MS)
+                    return
+                }
+                startupFeedbackHandler.postDelayed(this, STARTUP_POLL_INTERVAL_MS)
+            }
+        }
+        startupFeedbackCheck = check
+        startupFeedbackHandler.postDelayed(check, STARTUP_POLL_INTERVAL_MS)
+    }
+
+    private fun updateStartupFeedback(feedback: StartupFeedback, token: Int) {
+        if (token != startupFeedbackToken) return
+        startupFeedback = feedback
+        val view = startupFeedbackView ?: return
+        view.animate().cancel()
+        view.animate().alpha(0f).translationY(-dp(3).toFloat()).setDuration(100L).withEndAction {
+            if (token != startupFeedbackToken || startupFeedbackView !== view) return@withEndAction
+            applyStartupFeedbackStyle(view, feedback)
+            view.animate().alpha(1f).translationY(0f).setDuration(170L).start()
+        }.start()
+    }
+
+    private fun scheduleStartupFeedbackDismiss(token: Int, delayMs: Long) {
+        startupFeedbackHandler.postDelayed({
+            if (token == startupFeedbackToken) dismissStartupFeedback()
+        }, delayMs)
+    }
+
+    private fun dismissStartupFeedback() {
+        startupFeedbackToken += 1
+        startupFeedbackCheck?.let(startupFeedbackHandler::removeCallbacks)
+        startupFeedbackCheck = null
+        startupFeedback = null
+        val view = startupFeedbackView ?: return
+        view.animate().cancel()
+        view.animate().alpha(0f).translationY(-dp(4).toFloat()).setDuration(190L).withEndAction {
+            (view.parent as? ViewGroup)?.removeView(view)
+            if (startupFeedbackView === view) startupFeedbackView = null
+        }.start()
+    }
+
+    private fun cancelStartupFeedback() {
+        startupFeedbackToken += 1
+        startupFeedbackCheck?.let(startupFeedbackHandler::removeCallbacks)
+        startupFeedbackCheck = null
+        startupFeedback = null
+        startupFeedbackView?.animate()?.cancel()
+        startupFeedbackView?.let { view ->
+            view.animate().alpha(0f).translationY(-dp(4).toFloat()).setDuration(120L).start()
+        }
+        startupFeedbackView = null
+    }
+
     private fun requestEnable() {
-        if (!PlatformPermissions.hasOverlay(this)) {
+        if (!PermissionAccessPolicy.canEnableIsland(PlatformPermissions.hasOverlay(this))) {
             requestOverlayPermission()
             return
         }
@@ -1094,18 +1251,24 @@ class MainActivity : Activity() {
     }
 
     private fun startIsland() {
-        if (!PlatformPermissions.hasOverlay(this)) {
+        if (!PermissionAccessPolicy.canEnableIsland(PlatformPermissions.hasOverlay(this))) {
             requestOverlayPermission()
             return
         }
+        if (IslandOverlayService.isRunning || startupFeedbackCheck != null) return
+        beginStartupFeedback()
         val intent = Intent(this, IslandOverlayService::class.java)
         try {
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
             IslandRuntime.setEnabled(this, true)
-            Toast.makeText(this, "Starting camera-aligned island", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
+            startupFeedbackCheck?.let(startupFeedbackHandler::removeCallbacks)
+            startupFeedbackCheck = null
             IslandRuntime.setEnabled(this, false)
-            Toast.makeText(this, "Android could not start the island service. Check overlay permission and try again.", Toast.LENGTH_LONG).show()
+            startupFeedback = StartupFeedback("Android couldn’t start the island · check overlay access", StartupTone.ERROR)
+            render()
+            scheduleStartupFeedbackDismiss(startupFeedbackToken, STARTUP_ERROR_DISMISS_MS)
+            return
         }
         render()
     }
@@ -1118,6 +1281,7 @@ class MainActivity : Activity() {
             stopService(Intent(this, IslandOverlayService::class.java))
         }
         IslandRuntime.setEnabled(this, false)
+        cancelStartupFeedback()
         Toast.makeText(this, "Island turned off", Toast.LENGTH_SHORT).show()
         render()
     }
@@ -1258,6 +1422,10 @@ class MainActivity : Activity() {
         private const val REQUEST_SCREEN_CAPTURE = 4106
         private const val REQUEST_SHARE_FILES = 4107
         private const val MAX_PRESET_DOCUMENT_BYTES = 256 * 1024
+        private const val STARTUP_POLL_INTERVAL_MS = 150L
+        private const val STARTUP_MAX_POLLS = 32
+        private const val STARTUP_SUCCESS_DISMISS_MS = 1_600L
+        private const val STARTUP_ERROR_DISMISS_MS = 4_000L
         private const val STATE_STUDIO_SELECTED = "studio_selected"
         private const val STATE_PENDING_ENABLE = "pending_enable"
         private const val STATE_PENDING_PRESET_EXPORT = "pending_preset_export"
