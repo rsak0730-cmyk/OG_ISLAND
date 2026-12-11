@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.text.TextUtils
 import android.util.AttributeSet
+import android.util.Log
 import android.view.DragEvent
 import android.view.MotionEvent
 import android.view.View
@@ -31,6 +32,8 @@ import com.ogisland.app.model.ActivityPresentation
 import com.ogisland.app.model.IslandActivity
 import com.ogisland.app.model.NotificationActionLabels
 import com.ogisland.app.model.PixelStyle
+import java.lang.reflect.Method
+import java.lang.reflect.Proxy
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -72,12 +75,7 @@ class IslandCanvasView @JvmOverloads constructor(
     private var touchableInsetsListenerRegistered = false
     private var touchableInsetsReady = false
     private var touchableInsetsDirty = false
-    private val touchableInsetsListener = object : ViewTreeObserver.OnComputeInternalInsetsListener {
-        override fun onComputeInternalInsets(info: ViewTreeObserver.InternalInsetsInfo) {
-            info.setTouchableInsets(ViewTreeObserver.InternalInsetsInfo.TOUCHABLE_INSETS_REGION)
-            info.touchableRegion.set(touchableRegion)
-        }
-    }
+    private val touchableInsetsBridge = TouchableInsetsBridge { touchableRegion }
     private var activities: List<IslandActivity> = emptyList()
     private var previewMode = false
     private var selectedActivityId: String? = null
@@ -905,21 +903,18 @@ class IslandCanvasView @JvmOverloads constructor(
 
     private fun updateTouchableInsetsRegistration() {
         if (!isAttachedToWindow) return
-        val observer = viewTreeObserver
         if (!previewMode && !touchableInsetsListenerRegistered) {
-            observer.addOnComputeInternalInsetsListener(touchableInsetsListener)
-            touchableInsetsListenerRegistered = true
+            touchableInsetsListenerRegistered = touchableInsetsBridge.register(viewTreeObserver)
             touchableInsetsReady = false
         } else if (previewMode && touchableInsetsListenerRegistered) {
-            if (observer.isAlive) observer.removeOnComputeInternalInsetsListener(touchableInsetsListener)
+            touchableInsetsBridge.unregister()
             touchableInsetsListenerRegistered = false
         }
     }
 
     private fun updateTouchableInsetsRegistrationOnDetach() {
         if (!touchableInsetsListenerRegistered) return
-        val observer = viewTreeObserver
-        if (observer.isAlive) observer.removeOnComputeInternalInsetsListener(touchableInsetsListener)
+        touchableInsetsBridge.unregister()
         touchableInsetsListenerRegistered = false
     }
 
@@ -1207,5 +1202,96 @@ class IslandCanvasView @JvmOverloads constructor(
         private const val MINI_ROW_GAP_DP = 5f
         private const val LONG_PRESS_MS = 520L
         private const val DOUBLE_TAP_MS = 290L
+    }
+}
+
+/**
+ * Best-effort bridge to Android's hidden internal-insets callback. The public SDK deliberately
+ * omits this API, so reflection keeps this project buildable against the supported SDK. Android
+ * may restrict it at runtime; callers must not treat region pass-through as verified behavior.
+ */
+private class TouchableInsetsBridge(
+    private val touchableRegion: () -> Region,
+) {
+    private data class Registration(
+        val observer: ViewTreeObserver,
+        val listener: Any,
+        val removeMethod: Method,
+    )
+
+    private var registration: Registration? = null
+    private var warningLogged = false
+
+    fun register(observer: ViewTreeObserver): Boolean {
+        if (registration != null) return true
+        if (!observer.isAlive) return false
+
+        return try {
+            val listenerType = Class.forName(INTERNAL_INSETS_LISTENER)
+            val infoType = Class.forName(INTERNAL_INSETS_INFO)
+            val addMethod = ViewTreeObserver::class.java.getMethod(ADD_LISTENER_METHOD, listenerType)
+            val removeMethod = ViewTreeObserver::class.java.getMethod(REMOVE_LISTENER_METHOD, listenerType)
+            val setTouchableInsetsMethod = infoType.getMethod("setTouchableInsets", Int::class.javaPrimitiveType!!)
+            val touchableRegionField = infoType.getField("touchableRegion")
+            val listener = Proxy.newProxyInstance(
+                listenerType.classLoader,
+                arrayOf(listenerType),
+            ) { proxy, method, args ->
+                when (method.name) {
+                    "onComputeInternalInsets" -> {
+                        val info = args?.firstOrNull()
+                        if (info != null) {
+                            try {
+                                setTouchableInsetsMethod.invoke(info, TOUCHABLE_INSETS_REGION)
+                                (touchableRegionField.get(info) as? Region)?.set(touchableRegion())
+                            } catch (failure: Exception) {
+                                warnOnce("Android rejected the overlay touch-region callback; pass-through is not guaranteed.", failure)
+                            }
+                        }
+                        null
+                    }
+                    "equals" -> proxy === args?.firstOrNull()
+                    "hashCode" -> System.identityHashCode(proxy)
+                    "toString" -> "OG Island touch-region callback"
+                    else -> null
+                }
+            }
+            addMethod.invoke(observer, listener)
+            registration = Registration(observer, listener, removeMethod)
+            true
+        } catch (failure: Exception) {
+            warnOnce("Android does not expose the overlay touch-region callback; pass-through is not guaranteed.", failure)
+            false
+        } catch (failure: LinkageError) {
+            warnOnce("Android does not expose the overlay touch-region callback; pass-through is not guaranteed.", failure)
+            false
+        }
+    }
+
+    fun unregister() {
+        val active = registration ?: return
+        registration = null
+        if (!active.observer.isAlive) return
+        try {
+            active.removeMethod.invoke(active.observer, active.listener)
+        } catch (failure: Exception) {
+            warnOnce("Unable to remove the overlay touch-region callback cleanly.", failure)
+        }
+    }
+
+    private fun warnOnce(message: String, failure: Throwable) {
+        if (warningLogged) return
+        warningLogged = true
+        Log.w(LOG_TAG, message, failure)
+    }
+
+    private companion object {
+        private const val LOG_TAG = "OGIslandTouchRegion"
+        private const val INTERNAL_INSETS_LISTENER = "android.view.ViewTreeObserver\$OnComputeInternalInsetsListener"
+        private const val INTERNAL_INSETS_INFO = "android.view.ViewTreeObserver\$InternalInsetsInfo"
+        private const val ADD_LISTENER_METHOD = "addOnComputeInternalInsetsListener"
+        private const val REMOVE_LISTENER_METHOD = "removeOnComputeInternalInsetsListener"
+        // InternalInsetsInfo.TOUCHABLE_INSETS_REGION in Android; hidden from the public SDK.
+        private const val TOUCHABLE_INSETS_REGION = 3
     }
 }
