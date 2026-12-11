@@ -328,9 +328,7 @@ class IslandCanvasView @JvmOverloads constructor(
         val cameraSave = canvas.save()
         cameraCutoutBounds?.takeIf { RectF.intersects(it, shape) }?.let { cutout ->
             val cameraMask = RectF(cutout).apply { inset(-dp(1.5f), -dp(1.5f)) }
-            val cameraPath = Path().apply {
-                addRoundRect(cameraMask, cameraMask.width() / 2f, cameraMask.height() / 2f, Path.Direction.CW)
-            }
+            val cameraPath = buildCameraCutoutPath(cutout, cameraMask)
             canvas.clipOutPath(cameraPath)
         }
         drawGlass(canvas, shape, radius, current)
@@ -1103,6 +1101,52 @@ class IslandCanvasView @JvmOverloads constructor(
         canvas.drawRoundRect(rect, radius, radius, paint)
         paint.style = Paint.Style.FILL
         drawLabel(canvas, "Drop to share", rect.centerX(), rect.bottom - dp(13f), 10f, Color.WHITE, true, rect.width() - dp(20f), center = true)
+    }
+
+    /**
+     * DisplayCutout exposes a bounding rectangle, not the manufacturer's exact cutout path.
+     * On top-edge notches (such as the Galaxy A14 5G Infinity-V), use a top-open,
+     * tapered waterdrop mask. For inset punch-hole cameras, retain a rounded oval mask.
+     */
+    private fun buildCameraCutoutPath(original: RectF, mask: RectF): Path {
+        val path = Path()
+        val topEdgeTolerance = dp(3f)
+        val isTopEdgeNotch = original.top <= topEdgeTolerance
+        if (!isTopEdgeNotch) {
+            path.addRoundRect(
+                mask,
+                mask.width() / 2f,
+                mask.height() / 2f,
+                Path.Direction.CW,
+            )
+            return path
+        }
+
+        val width = mask.width().coerceAtLeast(1f)
+        val height = mask.height().coerceAtLeast(1f)
+        val left = mask.left
+        val right = mask.right
+        val top = mask.top
+        val bottom = mask.bottom
+        val center = mask.centerX()
+
+        // Infinity-V / waterdrop profile: wide at the display edge and tapered
+        // into a softly rounded tip, matching the camera notch instead of an oval.
+        path.moveTo(left, top)
+        path.lineTo(left + width * 0.16f, top + height * 0.08f)
+        path.cubicTo(
+            left + width * 0.22f, top + height * 0.62f,
+            center - width * 0.20f, bottom,
+            center, bottom,
+        )
+        path.cubicTo(
+            center + width * 0.20f, bottom,
+            right - width * 0.22f, top + height * 0.62f,
+            right - width * 0.16f, top + height * 0.08f,
+        )
+        path.lineTo(right, top)
+        path.close()
+        return path
     }
 
     private fun drawPreviewLabel(canvas: Canvas, rect: RectF) {
